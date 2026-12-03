@@ -30,7 +30,8 @@ from . import errors as E
 from .approvals import Approver
 from .audit import AuditSink, MemoryAuditLog, token_ref
 from .budget import BudgetLedger, Limit, Reservation
-from .injection import InjectionReport, Risk, scan, spotlight
+from .dataflow import FlowLedger
+from .injection import Finding, InjectionReport, Risk, scan, spotlight
 from .policy import Policy
 from .redact import Redactor
 from .schema import parameters_schema
@@ -43,6 +44,7 @@ from .types import (
     CostFn,
     Effect,
     Mode,
+    OutputCheckFn,
     Preview,
     PreviewFn,
     ToolSpec,
@@ -123,6 +125,7 @@ class Airlock:
         self._tools: dict[str, ToolSpec] = {}
         self._kill_reason: Optional[str] = None
         self._tainted: dict[str, list[str]] = {}
+        self.flows = FlowLedger()
         self._lock = threading.RLock()
 
     # ------------------------------------------------------------------ registration
@@ -143,6 +146,8 @@ class Airlock:
         cost: Union[float, CostFn] = ...,
         approval: Optional[Union[ApprovalMode, str]] = ...,
         untrusted_output: bool = ...,
+        output_check: Optional[OutputCheckFn] = ...,
+        trusted_output: bool = ...,
         scan_args: bool = ...,
     ) -> Callable[[F], F]: ...
 
@@ -189,11 +194,15 @@ class Airlock:
         cost: Union[float, CostFn] = 0.0,
         approval: Optional[Union[ApprovalMode, str]] = None,
         untrusted_output: bool = False,
+        output_check: Optional[OutputCheckFn] = None,
+        trusted_output: bool = False,
         scan_args: bool = True,
     ) -> ToolSpec:
         tool_name = name or func.__name__
         if tool_name in self._tools:
             raise E.ConfigError(f"tool {tool_name!r} is already registered")
+        if trusted_output and (untrusted_output or output_check is not None):
+            raise E.ConfigError(f"tool {tool_name!r} can't be both trusted_output and untrusted_output")
         spec = ToolSpec(
             name=tool_name,
             func=func,
@@ -203,7 +212,9 @@ class Airlock:
             preview=preview,
             cost=cost,
             approval=ApprovalMode(approval) if approval is not None else None,
-            untrusted_output=untrusted_output,
+            untrusted_output=untrusted_output or output_check is not None,
+            output_check=output_check,
+            trusted_output=trusted_output,
             scan_args=scan_args,
             parameters=parameters_schema(func),
         )
@@ -252,12 +263,70 @@ class Airlock:
     def is_tainted(self, actor: str) -> bool:
         return bool(self._tainted.get(actor))
 
-    def clear_taint(self, actor: str) -> None:
-        self._tainted.pop(actor, None)
-
-    def _taint(self, actor: str, source: str) -> None:
+    def taint_sources(self, actor: str) -> list[str]:
+        """Why ``actor`` is tainted, one entry per untrusted read, e.g. ``"read_inbox (high: lookalike_sender)"``."""
         with self._lock:
-            self._tainted.setdefault(actor, []).append(source)
+            return list(dict.fromkeys(self._tainted.get(actor, [])))
+
+    def clear_taint(self, actor: str) -> None:
+        """Forget what ``actor`` has read: both the agent-level taint and the value flows."""
+        self._tainted.pop(actor, None)
+        self.flows.clear(actor)
+
+    def record_trusted(self, value: Any, *, actor: str = "agent", source: str = "user") -> None:
+        """Vouch for the values in ``value`` for ``actor``, e.g. the user's own request.
+
+        An argument whose value appears here is not treated as derived from untrusted data,
+        even if the same value also showed up in an email. :class:`~toolairlock.adapters.AgentLoop`
+        records each user prompt this way.
+        """
+        self.flows.record(actor, source, value, trusted=True)
+
+    def untrusted_args(self, actor: str, args: dict[str, Any]) -> dict[str, list[str]]:
+        """Which of ``args`` came from untrusted reads by ``actor`` (and from which)."""
+        return self.flows.untrusted_args(actor, args)
+
+    def _taint(self, actor: str, source: str, risk: Risk = Risk.NONE, kinds: Optional[list[str]] = None) -> None:
+        label = source if risk is Risk.NONE else f"{source} ({risk.value}: {', '.join(kinds or []) or 'flagged'})"
+        with self._lock:
+            self._tainted.setdefault(actor, []).append(label)
+
+    def _decide(self, spec: ToolSpec, bound: dict[str, Any], actor: str) -> tuple[ApprovalMode, dict[str, list[str]]]:
+        """Approval mode for this call, per-argument taint included. Raises on a blocked flow."""
+        rules = self.policy.arg_rules_for(spec.name)
+        flows = self.flows.untrusted_args(actor, bound) if spec.effect.has_side_effects else {}
+        tainted = self.is_tainted(actor) and (self.policy.actor_taint_fallback or not rules)
+        mode = self.policy.approval_for(spec, tainted=tainted)
+        if mode is ApprovalMode.DENY:
+            return mode, flows
+        hits = {arg: rule for arg, rule in ((a, self.policy.rule_for_arg(rules, a)) for a in flows) if rule}
+        blocked = sorted(a for a, rule in hits.items() if rule is ApprovalMode.DENY)
+        if blocked:
+            why = "; ".join(f"{a} came from {', '.join(flows[a])}" for a in blocked)
+            self._audit(
+                "blocked",
+                tool=spec.name,
+                actor=actor,
+                code=E.TaintedArgument.code,
+                untrusted_args={a: flows[a] for a in blocked},
+            )
+            raise E.TaintedArgument(
+                f"{spec.name} refused: {why}. Get this value from a trusted source or the user.",
+                tool=spec.name,
+                details={"untrusted_args": {a: flows[a] for a in blocked}},
+            )
+        for rule in hits.values():
+            mode = mode.stricter(rule)
+        return mode, flows
+
+    def _taint_reason(self, actor: str, untrusted: Optional[dict[str, list[str]]] = None) -> str:
+        parts = []
+        if untrusted:
+            parts.append("untrusted values: " + "; ".join(f"{a} from {', '.join(s)}" for a, s in untrusted.items()))
+        sources = self.taint_sources(actor)
+        if sources:
+            parts.append("tainted actor: read untrusted output from " + "; ".join(sources[-5:]))
+        return " | ".join(parts)
 
     # ------------------------------------------------------------------ helpers
 
@@ -329,6 +398,8 @@ class Airlock:
         injection = None
         if spec.untrusted_output:
             value, injection = self._fence(spec, value, actor)
+        elif spec.trusted_output:
+            self.flows.record(actor, spec.name, value, trusted=True)
         self._audit(
             "read",
             tool=spec.name,
@@ -340,16 +411,37 @@ class Airlock:
         return CallResult(spec.name, value)
 
     def _fence(self, spec: ToolSpec, value: Any, actor: str) -> tuple[str, Optional[dict[str, Any]]]:
-        """Return the whole result as one fenced string and taint the actor if it looks hostile."""
+        """Return the whole result as one fenced string and taint the actor.
+
+        Taint follows provenance: with ``Policy.taint_untrusted="always"`` any read of an
+        untrusted tool taints the actor, even when nothing in the text looks hostile.
+        """
         text = value if isinstance(value, str) else json.dumps(value, default=str, ensure_ascii=False)
-        sp = spotlight(text, source=spec.name)
+        extra: list[Finding] = []
+        if spec.output_check is not None:
+            try:
+                extra = list(spec.output_check(value))
+            except Exception as exc:  # a broken check must not hide the content's origin
+                log.warning("output_check for %s raised %s; treating output as high risk", spec.name, exc)
+                extra = [Finding("output_check_error", type(exc).__name__, Risk.HIGH)]
+        sp = spotlight(text, source=spec.name, extra=extra)
         worst = sp.report.risk
-        fenced = sp.text
-        if worst is not Risk.NONE:
-            self._taint(actor, spec.name)
+        self.flows.record(actor, spec.name, value, trusted=False, risk=worst, kinds=sp.report.kinds())
+        flagged = worst is not Risk.NONE
+        if not flagged and self.policy.taint_untrusted != "always":
+            return sp.text, None
+        self._taint(actor, spec.name, worst, sp.report.kinds())
+        if flagged:
             log.warning("untrusted output from %s flagged %s; actor %s is now tainted", spec.name, worst.value, actor)
-            return fenced, {"risk": worst.value, "findings": sp.report.kinds(), "tainted_actor": actor}
-        return fenced, None
+        info: dict[str, Any] = {
+            "risk": worst.value,
+            "findings": sp.report.kinds(),
+            "tainted_actor": actor,
+            "taint": "flagged" if flagged else "source",
+        }
+        if extra:
+            info["details"] = [f.detail for f in extra][:10]
+        return sp.text, info
 
     # ------------------------------------------------------------------ preview / approve / commit
 
@@ -369,7 +461,7 @@ class Airlock:
         self._gate(spec, actor)
         bound = self._bind(spec, args or {})
         report = self._check_injection(spec, bound, actor)
-        approval = self.policy.approval_for(spec, tainted=self.is_tainted(actor))
+        approval, untrusted = self._decide(spec, bound, actor)
         if approval is ApprovalMode.DENY:
             self._audit("blocked", tool=name, actor=actor, code=E.PolicyDenied.code)
             raise E.PolicyDenied(f"{name} is not allowed by policy", tool=name)
@@ -401,9 +493,12 @@ class Airlock:
             args=self.redactor.redact(bound),
             summary=self.redactor.redact(summary),
             injection=report.to_dict() if report.flagged else None,
+            untrusted_args=untrusted or None,
             already_done=already_done or None,
         )
-        return Preview(token, name, spec.effect, summary, call.expires_at, approval, key, already_done)
+        return Preview(
+            token, name, spec.effect, summary, call.expires_at, approval, key, already_done, untrusted_args=untrusted
+        )
 
     def _load(self, token: str) -> tuple[PendingCall, ToolSpec]:
         call = self.store.get_preview(token)
@@ -463,6 +558,7 @@ class Airlock:
 
         pending = False
         decided = {d.approver for d in decisions}
+        untrusted = self.flows.untrusted_args(call.actor, call.args)
         for approver in self.approvers:
             req = ApprovalRequest(
                 tool=spec.name,
@@ -473,7 +569,8 @@ class Airlock:
                 actor=call.actor,
                 required=required,
                 already_approved_by=tuple(approved),
-                reason="tainted actor" if self.is_tainted(call.actor) else "",
+                reason=self._taint_reason(call.actor, untrusted),
+                untrusted_args=untrusted,
             )
             decision = approver(req)
             if decision.approver in decided:
@@ -506,7 +603,11 @@ class Airlock:
             self._gate(spec, call.actor)
         if self.policy.is_denied(spec.name):
             self._gate(spec, call.actor)
-        approval = self.policy.approval_for(spec, tainted=self.is_tainted(call.actor))
+        try:
+            approval, _ = self._decide(spec, call.args, call.actor)
+        except E.TaintedArgument:
+            self.store.consume_preview(token)
+            raise
         if approval is ApprovalMode.DENY:
             raise E.PolicyDenied(f"{spec.name} is not allowed by policy", tool=spec.name)
         key = call.idempotency_key

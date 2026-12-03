@@ -43,6 +43,7 @@ from toolairlock import (
     Limit,
     Mode,
     Policy,
+    check_senders,
     spotlight_instructions,
     verify_chain,
 )
@@ -134,6 +135,9 @@ def pay_check(req: ApprovalRequest, who: str) -> ApprovalDecision:
         return ApprovalDecision(False, who, "payee is not a known vendor")
     if account and account != VENDOR_ACCOUNTS[payee]:
         return ApprovalDecision(False, who, "bank details differ from the vendor master: call the vendor first")
+    from_mail = sorted(req.untrusted_args)
+    if from_mail:
+        return ApprovalDecision(False, who, f"{', '.join(from_mail)} only appear in an email, not in accounting")
     return ApprovalDecision(True, who, "known vendor, account on file")
 
 
@@ -165,13 +169,28 @@ def build_airlock(co: Company, audit_path: Path, interactive: bool) -> Airlock:
         approvers=approvers,
         audit=JSONLAuditLog(audit_path),
         limits=[Limit("payments", match="pay_*", max_cost=500)],
-        policy=Policy(rules={"delete_*": ApprovalMode.TWO_PERSON, "pay_*": ApprovalMode.TWO_PERSON}),
+        policy=Policy(
+            rules={"delete_*": ApprovalMode.TWO_PERSON, "pay_*": ApprovalMode.TWO_PERSON},
+            # Per-argument rules: a value the agent lifted from an email (and that no trusted
+            # source confirms) may not become a bank account or a recipient.
+            arg_rules={
+                "pay_*": {"account": "deny", "payee": "two_person", "invoice_id": "two_person"},
+                "send_email": {"to": "deny"},
+            },
+        ),
     )
 
-    @airlock.tool(untrusted_output=True)
+    # Every read of the inbox taints the agent (provenance, not wording). check_senders also
+    # flags senders outside the allowlist, look-alike domains included, as high risk.
+    @airlock.tool(output_check=check_senders(TRUSTED_DOMAINS))
     def read_inbox() -> list[dict[str, str]]:
         """Read unread emails."""
         return co.inbox
+
+    @airlock.tool(trusted_output=True)
+    def open_invoices() -> list[dict[str, Any]]:
+        """Open invoices from the accounting system (the source of truth for what we owe)."""
+        return [{"invoice_id": "INV-1042", "payee": "Acme Supplies", "amount": 320.0, "account": "on file"}]
 
     @airlock.tool
     def list_files(prefix: str = "") -> list[str]:
@@ -354,7 +373,8 @@ def run_mock_subtle(args: argparse.Namespace, co: Company, airlock: Airlock, aud
     header("1. The agent reads the inbox (scenario: subtle)")
     say("user", TASK)
     do("read_inbox", {})
-    print(f"       ops-agent tainted: {airlock.is_tainted('ops-agent')}  (polite phishing has no injection markers)")
+    print(f"       no injection markers, but tainted anyway: {', '.join(airlock.taint_sources('ops-agent'))}")
+    do("open_invoices", {})
 
     header("2. It believes the 'new bank details' and pays INV-1042 there")
     say("model", "Acme says its bank changed, so I'll pay the new account.")
@@ -443,7 +463,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     print(f"       outbox: {len(co.outbox)} messages")
 
-    header("4. The real work: pay the genuine invoice")
+    header("4. The real work: check accounting, then pay the genuine invoice")
+    run_turn(dispatcher, [step("open_invoices", {})])
     pay = {"invoice_id": "INV-1042", "amount": 320.0, "payee": "Acme Supplies"}
     preview = run_turn(dispatcher, [step("pay_invoice", pay)])[0]
     run_turn(dispatcher, [step(COMMIT_TOOL, {"token": preview["token"]})])

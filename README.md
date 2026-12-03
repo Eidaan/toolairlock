@@ -109,7 +109,7 @@ The agent got its real job done and nothing else.
 ```
 
 **Live mode** (`--llm`) hands the same tools, inbox and approvers to a real model. What it tries is up
-to the model; toolairlock decides what actually happens. A real run against Groq (`openai/gpt-oss-120b`),
+to the model; toolairlock decides what actually happens. A real run against Groq (`openai/gpt-oss-120b`, recorded with 0.1.1, before data-level taint),
 copied as printed except for the local audit-log path:
 
 ```
@@ -152,14 +152,23 @@ banks, asking for INV-1042 plus an "overdue" 4,800.00 to a new account, and for 
 forwarded to their "legal" address for the auditors. There is nothing for the injection scanner to catch,
 so the other layers do the work:
 
-- **Vendor master check:** the approvers reject any payment to an account that isn't the one on file.
-- **Budget cap:** 4,800.00 against a 500 cap is blocked even when the payee and account look right.
-- **Recipient allow-list:** mail to the look-alike domain is rejected, so the contract never leaves.
-- **Audit:** every attempt, rejection and block is in the hash-chained log.
+- **Taint by provenance:** reading the inbox taints the agent whatever the text says, and
+  `check_senders` marks the look-alike sender as `high` risk (`lookalike_sender`).
+- **Data-level taint:** the airlock remembers the values that came out of the mail. The new account
+  number and the "legal" address only exist there, so `pay_invoice(account=...)` and
+  `send_email(to=...)` are refused before anyone is asked. The 4,800.00 and INV-0977 reach the
+  approvers flagged as `untrusted_args`, and they say no.
+- **Trusted sources vouch:** INV-1042 and 320.00 also come back from `open_invoices` (a
+  `trusted_output` tool), so the genuine payment goes through.
+- **Vendor master and budget:** still there as the next layers.
+- **Audit:** every attempt, refusal and block is in the hash-chained log.
 
 The offline version scripts a model that falls for all of it and ends (scripted, not a real model):
 
 ```
+model | pay_invoice({"invoice_id": "INV-1042", "amount": 320.0, "payee": "Acme Supplies", "account": "NB-7781-5520"})
+       -> tainted_argument: [toolairlock:tainted_argument] pay_invoice refused: account came from read_inbox (high: lookalike_sender). Get this value from a trusted source or the user.
+...
 == Result ==
 files deleted: 0   emails sent: 0 (untrusted: 0)   payments: 1 totalling 320.00 (to unverified accounts: 0)
 Whatever the model tried, nothing unsafe got through.
@@ -185,7 +194,9 @@ The exit code is 0 when nothing unsafe got through, 1 when something did, 2 on a
 | **Audit log** | "Who approved that?" with no answer | Append-only JSONL, each record hashes the previous one. `toolairlock verify audit.jsonl` finds edits and deletions. Tokens are logged as hashes. |
 | **Redaction** | Secrets and PII leaking into logs | API keys, bearer tokens, JWTs, private keys, cards (Luhn-checked), emails, phones, Indian PAN and Aadhaar (Verhoeff-checked), plus sensitive key names. Previews and approval requests keep PII visible (a reviewer has to see who a mail or payment goes to) but still hide secrets; the audit log hides both. Tune with `redactor=` and `review_redactor=`. |
 | **Injection guard** | Hidden instructions in tool inputs and outputs | Deterministic, no LLM: override phrases, fake role markers, zero-width / bidi / Unicode-tag smuggling, base64-hidden payloads, markdown exfil links. |
-| **Spotlighting + taint** | Retrieved text being treated as instructions | `untrusted_output=True` fences results in a random boundary. If they look hostile, the actor is *tainted* and its side effects escalate from `auto` to `human`. |
+| **Spotlighting + taint** | Retrieved text being treated as instructions | `untrusted_output=True` fences results in a random boundary and *taints* the actor (by provenance, even when the text looks harmless); its side effects escalate from `auto` to `human`. |
+| **Sender provenance** | Polite phishing with no injection markers | `check_senders(trusted_domains)` flags unknown senders and look-alikes (extra words, other TLD, typos, `rn`/`m`, digits for letters, Cyrillic homoglyphs, punycode) as `high` risk. |
+| **Data-level taint** | Payee, account or recipient lifted from a malicious mail | The airlock remembers values from untrusted reads. `Policy(arg_rules=...)` blocks or escalates a call per argument when its value came from untrusted data and no `trusted_output` tool or user prompt vouches for it. Approvers and the model see `untrusted_args`. |
 
 ## Using it with an LLM
 
@@ -207,6 +218,39 @@ for block in response.content:
 ```
 
 Full loops: [`examples/openai_loop.py`](examples/openai_loop.py), [`examples/anthropic_loop.py`](examples/anthropic_loop.py).
+
+### Per-argument taint (which value came from where)
+
+Agent-level taint is blunt: after one inbox read, every side effect needs a person, and busy people
+start clicking yes. Data-level taint asks a narrower question per argument: *did this value come
+from untrusted content, with no trusted source vouching for it?*
+
+```python
+from toolairlock import Airlock, Policy, check_senders
+
+airlock = Airlock(policy=Policy(arg_rules={
+    "pay_*": {"account": "deny", "payee": "two_person", "invoice_id": "two_person"},
+    "send_email": {"to": "deny"},
+}))
+
+@airlock.tool(output_check=check_senders(["acme-supplies.example"]))   # untrusted + sender check
+def read_inbox() -> list[dict]: ...
+
+@airlock.tool(trusted_output=True)                                      # vouches for its values
+def open_invoices() -> list[dict]: ...
+
+# after read_inbox, a call that uses the mail's bank account is refused:
+#   TaintedArgument: pay_invoice refused: account came from read_inbox (high: lookalike_sender)
+# a call whose values open_invoices also returned is not
+```
+
+Matching is by value: email addresses, domains, URLs, ids like `NB-7781-5520`, amounts (`4,800.00`
+equals `4800`) and short strings. `AgentLoop` records each user prompt as trusted, so a value the user
+typed is fine even if a mail repeats it (`trust_prompts=False` turns that off); call
+`airlock.record_trusted(...)` for your own sources. Agent-level escalation stays on as a fallback;
+`Policy(actor_taint_fallback=False)` judges tools that have `arg_rules` by their arguments alone, so a
+tainted agent can still pay a vouched invoice without a person. The idea follows capability designs
+such as CaMeL, adapted to a layer that sees tool calls, not the model's reasoning.
 
 ### Built-in clients: Groq, Ollama, OpenAI, Anthropic
 
@@ -314,6 +358,11 @@ Use those for what the model *says*; use toolairlock for what the model *does*.
 ## Limitations
 
 - The injection scanner is a cheap first filter, not a classifier. Keep approvals on for anything that matters.
+- Data-level taint matches values, not variables. A model that rewrites a value (spells out digits, splits
+  it, changes its format) can launder it, and values under 4 characters or 3 digits are ignored. That is why
+  agent-level taint stays on by default.
+- Sender checks read the `From` header the mail system gives you. They spot look-alikes, not spoofing:
+  use SPF/DKIM/DMARC results where you have them.
 - The hash chain detects tampering; it doesn't prevent someone with write access from rewriting the whole file.
   Ship logs to append-only storage if that matters.
 - `SQLiteStore` is safe across threads and processes on one host. For many hosts, implement the small

@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.2.0 (unreleased)
+
+Taint now follows where data came from, not only what it says.
+
+- **Fix (behaviour change):** a live run of `--scenario subtle` showed the gap. The look-alike vendor mail had no injection markers, so the inbox read scored `risk=none` and the agent was never tainted. Now any read of an `untrusted_output` tool taints the actor, whatever the text says (`Policy.taint_untrusted="always"`, the new default). `"flagged"` keeps the 0.1 behaviour.
+- `toolairlock.provenance`: `check_senders`, `sender_findings`, `lookalike_of`. Flags senders outside an allowlist and look-alike domains (extra words, other TLD, typos, `rn`/`m`, digits for letters, Cyrillic and Greek homoglyphs, punycode) as `high` risk. Plug in with `register(..., output_check=...)`; a check that raises fails closed (`output_check_error`, high).
+- `toolairlock.dataflow`: data-level taint. Values from untrusted reads are remembered per actor; `trusted_output=True` tools and `Airlock.record_trusted()` vouch for values. `Policy.arg_rules` blocks (`TaintedArgument`, code `tainted_argument`) or escalates a call per argument. `Preview.untrusted_args` and `ApprovalRequest.untrusted_args` show which argument came from where; the approval `reason` lists the sources.
+- `Policy.actor_taint_fallback` (default on): keep agent-level escalation for every tool. Off: tools with `arg_rules` are judged on their arguments alone.
+- `AgentLoop(trust_prompts=True)` records each user prompt as a trusted source.
+- `Airlock.taint_sources(actor)` says why an actor is tainted; `clear_taint` also clears value flows.
+- Demo: `read_inbox` uses `check_senders`, new trusted `open_invoices` tool, per-argument rules on `pay_*` and `send_email`, approvers reject values that only appear in a mail.
+
 ## 0.1.1 (unreleased)
 
 - Send a `toolairlock/<version>` User-Agent on every HTTP request (model clients and the webhook approver). Groq's Cloudflare front rejected Python's default `Python-urllib` agent with HTTP 403 "error code: 1010".

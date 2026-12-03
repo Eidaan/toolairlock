@@ -18,13 +18,15 @@ from .errors import (
     KillSwitchEngaged,
     PolicyDenied,
     RateLimited,
+    TaintedArgument,
     TokenAlreadyUsed,
     TokenExpired,
     UnknownTool,
 )
 from .guard import Airlock
-from .injection import Risk, scan, spotlight, spotlight_instructions
+from .injection import Finding, Risk, scan, spotlight, spotlight_instructions
 from .policy import Policy
+from .provenance import check_senders, lookalike_of, sender_findings
 from .redact import Redactor
 from .store import MemoryStore, SQLiteStore
 from .types import ApprovalDecision, ApprovalMode, ApprovalRequest, CallResult, Effect, Mode, Preview, ToolSpec
@@ -47,6 +49,7 @@ __all__ = [
     "DryRunBlocked",
     "DuplicateInFlight",
     "Effect",
+    "Finding",
     "InjectionBlocked",
     "InvalidArguments",
     "InvalidToken",
@@ -63,13 +66,17 @@ __all__ = [
     "Redactor",
     "Risk",
     "SQLiteStore",
+    "TaintedArgument",
     "TokenAlreadyUsed",
     "TokenExpired",
     "ToolSpec",
     "UnknownTool",
     "WebhookApprover",
     "__version__",
+    "check_senders",
+    "lookalike_of",
     "scan",
+    "sender_findings",
     "spotlight",
     "spotlight_instructions",
     "verify_chain",

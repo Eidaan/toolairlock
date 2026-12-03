@@ -68,6 +68,8 @@ class Mode(str, Enum):
 
 CostFn = Callable[[dict[str, Any]], float]
 PreviewFn = Callable[..., Any]
+OutputCheckFn = Callable[[Any], Any]
+"""Gets a tool's raw result, returns an iterable of :class:`toolairlock.injection.Finding`."""
 
 
 @dataclass(frozen=True)
@@ -83,6 +85,8 @@ class ToolSpec:
     cost: Union[float, CostFn] = 0.0
     approval: Optional[ApprovalMode] = None
     untrusted_output: bool = False
+    output_check: Optional[OutputCheckFn] = None
+    trusted_output: bool = False
     scan_args: bool = True
     parameters: dict[str, Any] = field(default_factory=dict)
 
@@ -131,6 +135,8 @@ class ApprovalRequest:
     required: int
     already_approved_by: tuple[str, ...] = ()
     reason: str = ""
+    untrusted_args: dict[str, list[str]] = field(default_factory=dict)
+    """Arguments whose values came from untrusted reads, with the sources, e.g. ``{"account": ["read_inbox"]}``."""
 
 
 @dataclass(frozen=True)
@@ -146,6 +152,8 @@ class Preview:
     idempotency_key: str
     already_done: bool = False
     """True when an identical call already completed; committing returns the stored result."""
+    untrusted_args: dict[str, list[str]] = field(default_factory=dict)
+    """Arguments whose values came from untrusted reads. Shown to the model and to approvers."""
 
     @property
     def expires_in(self) -> float:
@@ -160,6 +168,7 @@ class Preview:
             "expires_in_seconds": round(self.expires_in, 1),
             "approval": self.approval.value,
             **({"already_done": True} if self.already_done else {}),
+            **({"untrusted_args": self.untrusted_args} if self.untrusted_args else {}),
         }
 
 

@@ -90,5 +90,11 @@ class InjectionBlocked(AirlockBlocked):
     code = "injection_blocked"
 
 
+class TaintedArgument(AirlockBlocked):
+    """An argument's value came from untrusted content and ``Policy.arg_rules`` forbids that."""
+
+    code = "tainted_argument"
+
+
 class InvalidArguments(AirlockBlocked):
     code = "invalid_arguments"

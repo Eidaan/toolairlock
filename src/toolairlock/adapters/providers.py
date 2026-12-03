@@ -347,7 +347,12 @@ class LoopResult:
 
 
 class AgentLoop:
-    """Minimal tool-calling loop: model -> tools (through the airlock) -> model, until it answers."""
+    """Minimal tool-calling loop: model -> tools (through the airlock) -> model, until it answers.
+
+    With ``trust_prompts=True`` (default) each user prompt is recorded with
+    :meth:`Airlock.record_trusted`, so a value the user typed (an invoice id, a recipient)
+    isn't treated as lifted from an email. Turn it off if prompts can carry pasted outside text.
+    """
 
     def __init__(
         self,
@@ -357,18 +362,22 @@ class AgentLoop:
         system: str = "",
         max_steps: int = 10,
         on_event: Optional[EventHook] = None,
+        trust_prompts: bool = True,
     ):
         self.provider = provider
         self.dispatcher = dispatcher
         self.system = system
         self.max_steps = max_steps
         self.on_event = on_event or (lambda kind, data: None)
+        self.trust_prompts = trust_prompts
 
     def _user(self, text: str) -> dict[str, Any]:
         return {"role": "user", "content": text}
 
     def run(self, prompt: str, history: Optional[list[dict[str, Any]]] = None) -> LoopResult:
         messages = [*(history or []), self._user(prompt)]
+        if self.trust_prompts:
+            self.dispatcher.airlock.record_trusted(prompt, actor=self.dispatcher.actor, source="user")
         tools = tool_definitions(self.dispatcher.airlock, self.provider.tool_format)
         results: list[ToolResult] = []
         text = ""

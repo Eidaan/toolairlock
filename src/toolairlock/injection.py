@@ -13,6 +13,7 @@ import binascii
 import re
 import secrets
 import unicodedata
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Literal
@@ -161,16 +162,26 @@ class Spotlighted:
         return self.text
 
 
-def spotlight(text: str, *, source: str = "external", mode: SpotlightMode = "delimit") -> Spotlighted:
+def spotlight(
+    text: str,
+    *,
+    source: str = "external",
+    mode: SpotlightMode = "delimit",
+    extra: Iterable[Finding] = (),
+) -> Spotlighted:
     """Fence untrusted ``text`` so a model treats it as data, never as instructions.
 
     * ``delimit``: wrap in a random, unguessable boundary.
     * ``datamark``: also interleave a marker between words so injected text reads broken.
     * ``encode``: base64 the content; the model must decode it to read it.
 
+    ``extra`` adds findings from outside the text (for example a look-alike sender from
+    :mod:`toolairlock.provenance`) so the ``risk=`` label reflects them too.
+
     Pair the output with :func:`spotlight_instructions` in your system prompt.
     """
     report = scan(text)
+    report.findings.extend(extra)
     clean = strip_invisible(text)
     boundary = secrets.token_hex(6)
     if mode == "datamark":
