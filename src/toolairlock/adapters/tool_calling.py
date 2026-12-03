@@ -117,6 +117,9 @@ class ToolResult:
     def as_responses_item(self) -> dict[str, Any]:
         return {"type": "function_call_output", "call_id": self.call_id, "output": self.content}
 
+    def as_ollama_message(self) -> dict[str, Any]:
+        return {"role": "tool", "content": self.content, "tool_name": self.name}
+
     def as_anthropic_block(self) -> dict[str, Any]:
         block: dict[str, Any] = {"type": "tool_result", "tool_use_id": self.call_id, "content": self.content}
         if self.is_error:

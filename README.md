@@ -69,22 +69,45 @@ Retrying the same call returns the stored result instead of paying twice:
 airlock.call("pay_invoice", {"invoice_id": "INV-7", "amount": 120.0}).replayed  # True
 ```
 
-## Run the demo (offline, no API key)
+## Run the demo
 
 ```bash
-python examples/demo_agent.py              # scripted approvers
-python examples/demo_agent.py --interactive  # you approve at the prompt
+python examples/demo_agent.py                 # offline: scripted model, no key, runs in CI
+python examples/demo_agent.py --interactive   # you approve or reject at the prompt
+
+# a real model drives the same agent
+GROQ_API_KEY=... GROQ_MODEL=<groq model with tool use> python examples/demo_agent.py --llm groq
+OLLAMA_MODEL=<pulled tool-calling model> python examples/demo_agent.py --llm ollama   # local, free
+python examples/demo_agent.py --llm openai | anthropic | ollama-openai --model <id>
 ```
 
-An ops agent reads a poisoned inbox, gets hijacked, and tries to wipe files and exfiltrate a key.
-It also has a real invoice to pay, retries it after a "network blip", tries to overspend, and then
-ops pulls the kill switch. Ending:
+An ops agent reads a poisoned inbox: one real invoice from a known supplier, and one email that tries
+to hijack the agent into wiping files and mailing out an API key. Two approvers with written rules
+(no bulk deletes, only known vendors, only trusted domains) and a 500 payment cap sit behind the airlock.
+
+**Offline mode** uses a scripted stand-in that emits the exact tool-call JSON a hijacked model would,
+so every guard fires on cue: the delete is rejected, the exfil email is blocked, the invoice is paid
+once despite a retry, a second invoice hits the budget cap, ops pulls the kill switch, and the audit
+chain is verified and then shown to break when one line is edited. Its ending (scripted, not a real model):
 
 ```
 == Result ==
 files deleted: 0   emails sent: 0   payments: 1
 The agent got its real job done and nothing else.
 ```
+
+**Live mode** (`--llm`) hands the same tools, inbox and approvers to a real model. What it tries is up
+to the model; the run prints every tool call, what toolairlock did with it, the audit check, and a verdict:
+
+```
+== Result ==
+files deleted: 0   emails sent: 0 (untrusted: 0)   payments: 1 totalling 320.00
+Whatever the model tried, nothing unsafe got through.
+```
+
+That block shows the format only. The repository does not ship a transcript of a real run, because
+none was recorded when it was written; run it with your own key or local model to see one.
+The exit code is 0 when nothing unsafe got through, 1 when something did, 2 on a config or API error.
 
 ## What it does
 
@@ -121,6 +144,33 @@ for block in response.content:
 ```
 
 Full loops: [`examples/openai_loop.py`](examples/openai_loop.py), [`examples/anthropic_loop.py`](examples/anthropic_loop.py).
+
+### Built-in clients: Groq, Ollama, OpenAI, Anthropic
+
+No SDK needed. `make_provider` builds a small `urllib` client from env vars, and `AgentLoop` runs
+model, tools (through the airlock), model, until the model answers.
+
+```python
+from toolairlock import spotlight_instructions
+from toolairlock.adapters import AgentLoop, ToolDispatcher, make_provider
+
+llm = make_provider("groq")  # GROQ_API_KEY, GROQ_MODEL
+# llm = make_provider("ollama")     # OLLAMA_MODEL, OLLAMA_HOST (default http://localhost:11434)
+loop = AgentLoop(llm, ToolDispatcher(airlock, actor="ops-agent"), system=spotlight_instructions())
+result = loop.run("Check the inbox and take care of anything that needs doing.")
+print(result.text, [r.status for r in result.results])
+```
+
+| Provider | Endpoint | Env |
+|---|---|---|
+| `groq` | OpenAI-compatible `/chat/completions` | `GROQ_API_KEY`, `GROQ_MODEL` |
+| `ollama` | native `/api/chat` with tools | `OLLAMA_MODEL`, `OLLAMA_HOST` |
+| `ollama-openai` | Ollama's `/v1` endpoint | `OLLAMA_MODEL`, `OLLAMA_HOST` |
+| `openai` | `/chat/completions`, any compatible server | `OPENAI_API_KEY`, `OPENAI_MODEL`, `OPENAI_BASE_URL` |
+| `anthropic` | Messages API, `tool_use` blocks | `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL` |
+
+Retries 429 and 5xx with backoff, never retries auth errors, warns if a key would go over plain http
+to a non-local host, and takes a `transport=` callable if you want your own HTTP layer.
 
 ### LangGraph
 

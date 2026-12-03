@@ -14,3 +14,5 @@ First public version.
 - Redaction of secrets and PII (Luhn and Verhoeff checked) before logging
 - LLM-free prompt-injection scanner, spotlighting, and taint escalation
 - Adapters: OpenAI (Chat + Responses), Anthropic, LangChain-style calls, LangGraph node, MCP server (SDK 1.x and 2.x)
+- Zero-dependency model clients for Groq, Ollama (native and /v1), OpenAI-compatible servers and Anthropic, plus `AgentLoop`
+- Demo runs offline by default or with a real model via `--llm`
