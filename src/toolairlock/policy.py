@@ -43,9 +43,7 @@ class Policy:
     def is_denied(self, tool: str) -> bool:
         if any(fnmatch.fnmatchcase(tool, pat) for pat in self.deny):
             return True
-        if self.allow is not None and not any(fnmatch.fnmatchcase(tool, pat) for pat in self.allow):
-            return True
-        return False
+        return self.allow is not None and not any(fnmatch.fnmatchcase(tool, pat) for pat in self.allow)
 
     def approval_for(self, spec: ToolSpec, *, tainted: bool = False) -> ApprovalMode:
         if spec.approval is not None:

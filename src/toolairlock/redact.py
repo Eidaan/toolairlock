@@ -10,8 +10,10 @@ Two layers:
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any, Callable, Pattern
+from re import Pattern
+from typing import Any
 
 REDACTED = "[REDACTED]"
 
@@ -48,6 +50,50 @@ def _luhn_ok(digits: str) -> bool:
     return total % 10 == 0
 
 
+_VERHOEFF_D = [
+    [0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
+    [1, 2, 3, 4, 0, 6, 7, 8, 9, 5],
+    [2, 3, 4, 0, 1, 7, 8, 9, 5, 6],
+    [3, 4, 0, 1, 2, 8, 9, 5, 6, 7],
+    [4, 0, 1, 2, 3, 9, 5, 6, 7, 8],
+    [5, 9, 8, 7, 6, 0, 4, 3, 2, 1],
+    [6, 5, 9, 8, 7, 1, 0, 4, 3, 2],
+    [7, 6, 5, 9, 8, 2, 1, 0, 4, 3],
+    [8, 7, 6, 5, 9, 3, 2, 1, 0, 4],
+    [9, 8, 7, 6, 5, 4, 3, 2, 1, 0],
+]
+_VERHOEFF_P = [
+    [0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
+    [1, 5, 7, 6, 2, 8, 3, 0, 9, 4],
+    [5, 8, 0, 3, 7, 9, 6, 1, 4, 2],
+    [8, 9, 1, 6, 0, 4, 3, 5, 2, 7],
+    [9, 4, 5, 3, 1, 2, 6, 8, 7, 0],
+    [4, 2, 8, 6, 5, 7, 3, 9, 0, 1],
+    [2, 7, 9, 3, 8, 0, 6, 4, 1, 5],
+    [7, 0, 4, 6, 9, 1, 3, 2, 5, 8],
+]
+
+
+def _verhoeff_ok(digits: str) -> bool:
+    c = 0
+    for i, ch in enumerate(reversed(digits)):
+        c = _VERHOEFF_D[c][_VERHOEFF_P[i % 8][int(ch)]]
+    return c == 0
+
+
+def _aadhaar(match: re.Match[str]) -> str:
+    digits = re.sub(r"\D", "", match.group(0))
+    return "[AADHAAR]" if _verhoeff_ok(digits) else match.group(0)
+
+
+def _phone(match: re.Match[str]) -> str:
+    text = match.group(0)
+    n = sum(ch.isdigit() for ch in text)
+    if 10 <= n <= 13 or (text.startswith("+") and 8 <= n <= 13):
+        return "[PHONE]"
+    return text
+
+
 def _card(match: re.Match[str]) -> str:
     digits = re.sub(r"\D", "", match.group(0))
     if 13 <= len(digits) <= 19 and _luhn_ok(digits):
@@ -66,7 +112,11 @@ class Rule:
 
 
 DEFAULT_RULES: tuple[Rule, ...] = (
-    Rule("private_key", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----", re.S), "[PRIVATE_KEY]"),
+    Rule(
+        "private_key",
+        re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----", re.S),
+        "[PRIVATE_KEY]",
+    ),
     Rule("bearer", re.compile(r"(?i)\bbearer\s+[A-Za-z0-9\-._~+/]{8,}=*"), "Bearer [TOKEN]"),
     Rule("openai_style_key", re.compile(r"\bsk-[A-Za-z0-9_\-]{16,}\b"), "[API_KEY]"),
     Rule("github_token", re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,}\b"), "[API_KEY]"),
@@ -77,8 +127,8 @@ DEFAULT_RULES: tuple[Rule, ...] = (
     Rule("card", re.compile(r"\b(?:\d[ -]?){12,18}\d\b"), _card),
     Rule("email", re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"), "[EMAIL]"),
     Rule("in_pan", re.compile(r"\b[A-Z]{5}[0-9]{4}[A-Z]\b"), "[PAN]"),
-    Rule("in_aadhaar", re.compile(r"\b[2-9]\d{3}\s?\d{4}\s?\d{4}\b"), "[AADHAAR]"),
-    Rule("phone", re.compile(r"(?<!\w)\+?\d{1,3}[\s-]?\(?\d{2,4}\)?[\s-]?\d{3,4}[\s-]?\d{3,4}(?!\w)"), "[PHONE]"),
+    Rule("in_aadhaar", re.compile(r"\b[2-9]\d{3}\s?\d{4}\s?\d{4}\b"), _aadhaar),
+    Rule("phone", re.compile(r"(?<![\w+])\+?\(?\d[\d\s().-]{6,18}\d(?![\w])"), _phone),
 )
 
 
@@ -94,9 +144,7 @@ class Redactor:
     rules: tuple[Rule, ...] = DEFAULT_RULES
     redact_pii: bool = True
     max_string: int = 2000
-    _pii_rules: frozenset[str] = field(
-        default=frozenset({"email", "in_pan", "in_aadhaar", "phone"}), repr=False
-    )
+    _pii_rules: frozenset[str] = field(default=frozenset({"email", "in_pan", "in_aadhaar", "phone"}), repr=False)
 
     def _key_is_sensitive(self, key: str) -> bool:
         k = key.lower().replace("-", "_")

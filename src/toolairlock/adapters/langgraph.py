@@ -14,7 +14,8 @@ LangGraph re-runs the node on resume; the airlock's idempotency store makes that
 
 from __future__ import annotations
 
-from typing import Any, Callable, Optional
+from collections.abc import Callable
+from typing import Any, Optional
 
 from ..guard import Airlock
 from ..types import ApprovalDecision, ApprovalRequest

@@ -83,6 +83,7 @@ def test_store_contract(kind, tmp_path):
     assert c.state == "done" and c.result == {"ok": True}
     store.release("k")
     assert store.claim("k").state == "claimed"
+    getattr(store, "close", lambda: None)()
 
 
 @pytest.mark.parametrize("kind", ["memory", "sqlite"])
@@ -92,6 +93,7 @@ def test_store_ttl(kind, tmp_path):
     store.complete("k", 1)
     time.sleep(0.03)
     assert store.claim("k").state == "claimed"
+    getattr(store, "close", lambda: None)()
 
 
 def test_sqlite_store_survives_restart(tmp_path, world, make):
@@ -105,6 +107,7 @@ def test_sqlite_store_survives_restart(tmp_path, world, make):
     assert a2.call("send_email", {"to": "a@example.com", "subject": "once"}).replayed
     a2.commit(p.token)
     assert len(world.sent) == 1 and "a.txt" not in world.files
+    a2.store.close()
 
 
 def test_sqlite_claim_rolls_back_on_error(tmp_path, monkeypatch):
@@ -123,3 +126,6 @@ def test_sqlite_claim_rolls_back_on_error(tmp_path, monkeypatch):
     monkeypatch.setattr(store, "_conn", lambda: Boom())
     with pytest.raises(RuntimeError):
         store.claim("k")
+    monkeypatch.undo()
+    with store:
+        assert store.claim("k").state == "claimed"

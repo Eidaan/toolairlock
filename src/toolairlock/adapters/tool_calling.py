@@ -118,7 +118,7 @@ class ToolResult:
         return {"type": "function_call_output", "call_id": self.call_id, "output": self.content}
 
     def as_anthropic_block(self) -> dict[str, Any]:
-        block = {"type": "tool_result", "tool_use_id": self.call_id, "content": self.content}
+        block: dict[str, Any] = {"type": "tool_result", "tool_use_id": self.call_id, "content": self.content}
         if self.is_error:
             block["is_error"] = True
         return block
@@ -209,5 +209,3 @@ class ToolDispatcher:
 
     def handle_all(self, tool_calls: list[Any]) -> list[ToolResult]:
         return [self.handle(tc) for tc in tool_calls]
-
-

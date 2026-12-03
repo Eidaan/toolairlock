@@ -72,7 +72,7 @@ def register_fastmcp(airlock: Airlock, server: Any, *, actor: str = "mcp-client"
     side_effects = False
     for spec in airlock.tools.values():
         handler = make_handler(spec.name, spec.func)
-        handler.__signature__ = inspect.signature(spec.func).replace(return_annotation=str)  # type: ignore[attr-defined]
+        handler.__signature__ = inspect.signature(spec.func).replace(return_annotation=str)
         handler.__annotations__ = {**getattr(spec.func, "__annotations__", {}), "return": str}
         desc = spec.description or spec.name
         if spec.effect.has_side_effects and two_step:
@@ -94,8 +94,13 @@ def register_fastmcp(airlock: Airlock, server: Any, *, actor: str = "mcp-client"
             name=COMMIT_TOOL,
             description=_COMMIT_DESC,
             annotations=_annotations_obj(
-                {"title": "Commit previewed action", "readOnlyHint": False, "destructiveHint": True,
-                 "idempotentHint": True, "openWorldHint": True}
+                {
+                    "title": "Commit previewed action",
+                    "readOnlyHint": False,
+                    "destructiveHint": True,
+                    "idempotentHint": True,
+                    "openWorldHint": True,
+                }
             ),
         )
         names.append(COMMIT_TOOL)

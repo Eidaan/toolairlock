@@ -85,7 +85,8 @@ class BudgetLedger:
                 spent = sum(e.cost for e in q)
                 if lim.max_cost is not None and spent + cost > lim.max_cost:
                     raise BudgetExceeded(
-                        f"limit {lim.name!r}: cost {cost:g} would take spend to {spent + cost:g}, cap is {lim.max_cost:g}{window}",
+                        f"limit {lim.name!r}: cost {cost:g} would take spend to {spent + cost:g}, "
+                        f"cap is {lim.max_cost:g}{window}",
                         tool=tool,
                         details={"limit": lim.name, "spent": spent, "cost": cost, "cap": lim.max_cost},
                     )

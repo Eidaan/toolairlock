@@ -11,7 +11,8 @@ from __future__ import annotations
 import json
 import logging
 import urllib.request
-from typing import Any, Callable, Optional, Protocol
+from collections.abc import Callable
+from typing import Any, Optional, Protocol
 
 from .types import ApprovalDecision, ApprovalRequest
 
@@ -105,7 +106,7 @@ class WebhookApprover:
         self.transport = transport or self._post
 
     def _post(self, url: str, body: bytes, headers: dict[str, str]) -> None:
-        req = urllib.request.Request(url, data=body, headers=headers, method="POST")
+        req = urllib.request.Request(url, data=body, headers=headers, method="POST")  # noqa: S310
         with urllib.request.urlopen(req, timeout=self.timeout) as resp:  # noqa: S310 - scheme checked above
             resp.read()
 

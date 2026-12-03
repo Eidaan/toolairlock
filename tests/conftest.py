@@ -92,7 +92,7 @@ def airlock(world: World, audit: MemoryAuditLog, clock: Clock) -> Airlock:
 @pytest.fixture
 def make(world: World, audit: MemoryAuditLog, clock: Clock):
     def _make(**kw: Any) -> Airlock:
-        return build(world, audit, clock, **kw)
+        return build(world, kw.pop("audit", audit), clock, **kw)
 
     return _make
 

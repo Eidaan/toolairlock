@@ -22,8 +22,9 @@ import os
 import secrets
 import threading
 import time
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
-from typing import Any, Callable, Iterable, Optional, TypeVar, Union, overload
+from typing import Any, Optional, TypeVar, Union, overload
 
 from . import errors as E
 from .approvals import Approver
@@ -278,11 +279,7 @@ class Airlock:
             return report
         for s in _iter_strings(args):
             report.findings.extend(scan(s).findings)
-        if (
-            report.flagged
-            and spec.effect.has_side_effects
-            and report.risk.rank >= self.policy.block_injection_at.rank
-        ):
+        if report.flagged and spec.effect.has_side_effects and report.risk.rank >= self.policy.block_injection_at.rank:
             self._audit(
                 "blocked", tool=spec.name, actor=actor, code=E.InjectionBlocked.code, injection=report.to_dict()
             )
@@ -455,7 +452,9 @@ class Airlock:
         for d in decisions:
             if d.approved is False:
                 self.store.consume_preview(call.token)
-                raise E.ApprovalDenied(f"{spec.name} rejected by {d.approver}: {d.reason or 'no reason'}", tool=spec.name)
+                raise E.ApprovalDenied(
+                    f"{spec.name} rejected by {d.approver}: {d.reason or 'no reason'}", tool=spec.name
+                )
 
         def valid(d: ApprovalDecision) -> bool:
             return d.approved is True and not (self.policy.maker_checker and d.approver == call.actor)
@@ -484,9 +483,7 @@ class Airlock:
                 continue
             if decision.approved is None:
                 pending = True
-                self._audit(
-                    "approval_pending", tool=spec.name, token=token_ref(call.token), approver=decision.approver
-                )
+                self._audit("approval_pending", tool=spec.name, token=token_ref(call.token), approver=decision.approver)
                 continue
             decided.add(decision.approver)
             call = self._record_decision(call.token, decision)
@@ -519,7 +516,9 @@ class Airlock:
         if mode is Mode.DRY_RUN:
             self._audit("blocked", tool=spec.name, actor=call.actor, token=token_ref(token), code=E.DryRunBlocked.code)
             raise E.DryRunBlocked(
-                f"{spec.name} not executed: airlock is in dry_run mode", tool=spec.name, details={"preview": call.summary}
+                f"{spec.name} not executed: airlock is in dry_run mode",
+                tool=spec.name,
+                details={"preview": call.summary},
             )
         if not self.store.consume_preview(token):
             raise E.TokenAlreadyUsed("this preview token was already used", tool=spec.name)

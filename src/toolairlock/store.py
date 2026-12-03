@@ -125,10 +125,12 @@ class SQLiteStore:
         with self._conn() as c:
             c.execute("PRAGMA journal_mode=WAL")
             c.execute(
-                "CREATE TABLE IF NOT EXISTS previews (token TEXT PRIMARY KEY, body TEXT NOT NULL, used INTEGER NOT NULL DEFAULT 0)"
+                "CREATE TABLE IF NOT EXISTS previews "
+                "(token TEXT PRIMARY KEY, body TEXT NOT NULL, used INTEGER NOT NULL DEFAULT 0)"
             )
             c.execute(
-                "CREATE TABLE IF NOT EXISTS idem (key TEXT PRIMARY KEY, state TEXT NOT NULL, result TEXT, at REAL NOT NULL)"
+                "CREATE TABLE IF NOT EXISTS idem "
+                "(key TEXT PRIMARY KEY, state TEXT NOT NULL, result TEXT, at REAL NOT NULL)"
             )
 
     def _conn(self) -> sqlite3.Connection:
@@ -139,10 +141,17 @@ class SQLiteStore:
         return conn
 
     def close(self) -> None:
+        """Close this thread's connection. Other threads close theirs on exit."""
         conn = getattr(self._local, "conn", None)
         if conn is not None:
             conn.close()
             self._local.conn = None
+
+    def __enter__(self) -> SQLiteStore:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
 
     def put_preview(self, call: PendingCall) -> None:
         self._conn().execute(
@@ -170,7 +179,9 @@ class SQLiteStore:
         conn.execute("BEGIN IMMEDIATE")
         try:
             row = conn.execute("SELECT state, result, at FROM idem WHERE key = ?", (key,)).fetchone()
-            expired = row is not None and self.idempotency_ttl is not None and time.time() - row[2] > self.idempotency_ttl
+            expired = (
+                row is not None and self.idempotency_ttl is not None and time.time() - row[2] > self.idempotency_ttl
+            )
             if row is not None and not expired:
                 conn.execute("COMMIT")
                 if row[0] == "done":
