@@ -13,3 +13,4 @@ build/
 *.db
 *.jsonl
 !tests/fixtures/*.jsonl
+.toolairlock-gateway.json

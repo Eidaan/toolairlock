@@ -22,7 +22,8 @@ nothing with side effects goes straight through.
 model ──► preview (nothing happens) ──► approval(s) ──► commit (runs at most once) ──► audit
 ```
 
-Zero runtime dependencies. Works with plain Python, OpenAI, Anthropic, LangGraph and MCP.
+Zero runtime dependencies. Works with plain Python, OpenAI, Anthropic, LangGraph and MCP, and ships an
+[MCP gateway](#mcp-gateway) you can put in front of Claude Desktop or Cursor with no code at all.
 
 ## Install
 
@@ -30,6 +31,7 @@ Zero runtime dependencies. Works with plain Python, OpenAI, Anthropic, LangGraph
 pip install toolairlock                 # core
 pip install "toolairlock[langgraph]"    # + LangGraph interrupt approvals
 pip install "toolairlock[mcp]"          # + MCP server adapter
+pip install "toolairlock[gateway]"      # MCP gateway (only adds tomli on Python 3.10)
 ```
 
 ## 30-second tour
@@ -324,6 +326,144 @@ except ApprovalRequired as e:
 airlock.approve(token, approver="asha", reason="checked the list")
 airlock.commit(token)
 ```
+
+## MCP gateway
+
+Already using MCP servers in Claude Desktop, Cursor or another client? Put the airlock in front of
+them **without changing the client or the servers**. The gateway is an MCP server to your client and
+an MCP client to every server behind it.
+
+```
+Claude Desktop / Cursor ──stdio or HTTP──► toolairlock gateway ──► filesystem, GitHub, Slack, your own servers…
+                                              │ preview · approve · dedupe · budget · pin · fence · audit
+                                              └─ approval console on http://127.0.0.1:8765
+```
+
+```bash
+pip install toolairlock                        # Python 3.10 also needs: pip install "toolairlock[gateway]"
+toolairlock gateway init > airlock.toml        # starter config; edit the [[servers]] list
+toolairlock gateway pin -c airlock.toml        # review and pin every tool definition
+python examples/gateway/demo.py                # 12-scene offline demo, no model needed
+```
+
+### Point your client at it
+
+Claude Desktop (`claude_desktop_config.json`), replacing the servers you had there:
+
+```json
+{
+  "mcpServers": {
+    "airlock": {
+      "command": "toolairlock",
+      "args": ["gateway", "--config", "/absolute/path/to/airlock.toml"]
+    }
+  }
+}
+```
+
+Cursor (`.cursor/mcp.json` in a project, or `~/.cursor/mcp.json`):
+
+```json
+{
+  "mcpServers": {
+    "airlock": {
+      "command": "toolairlock",
+      "args": ["gateway", "--config", "/absolute/path/to/airlock.toml"]
+    }
+  }
+}
+```
+
+If the client can't find `toolairlock` on its `PATH` (common on Windows), use the full path to your
+Python with `"args": ["-m", "toolairlock", "gateway", "--config", "..."]`. Clients that speak
+streamable HTTP can use `toolairlock gateway --http 127.0.0.1:8080 --no-stdio` and connect to
+`http://127.0.0.1:8080/mcp` (a non-loopback address requires `http_token`).
+
+### Config
+
+```toml
+[gateway]
+mode = "live"                   # dry_run (default) previews only; read_only blocks every side effect
+audit = "airlock-audit.jsonl"   # hash-chained; toolairlock verify airlock-audit.jsonl
+state = "airlock-state.db"      # previews and idempotency keys survive restarts
+lockfile = "airlock.lock.json"  # pinned tool definitions
+console_port = 8765
+
+[policy]
+default_effect = "external"     # anything no rule covers needs a person
+deny = ["*__delete_repository"] # hidden from the model and refused
+two_person = ["*__merge_*"]     # two different people must approve
+
+[[servers]]
+name = "files"
+command = "npx"
+args = ["-y", "@modelcontextprotocol/server-filesystem", "/home/me/notes"]
+trust_annotations = true        # this server's readOnlyHint may mark reads as safe
+
+[[servers]]
+name = "github"
+url = "https://api.githubcopilot.com/mcp/"
+headers = { Authorization = "Bearer ${GITHUB_TOKEN}" }
+
+[[rules]]
+match = "github__get_*"
+effect = "read"
+
+[[rules]]
+match = "github__create_issue"
+effect = "write"                # runs without a person, but deduped, capped and audited
+
+[[limits]]
+name = "issues-per-hour"
+match = "github__create_issue"
+max_calls = 10
+per_seconds = 3600
+```
+
+With more than one server, tools are exposed as `server__tool`. Effects come from your rules first,
+then from the server's annotations: a server marked `trust_annotations` can mark its reads as safe,
+any other server can only make a tool *stricter* (say, `destructiveHint`). Everything else falls to
+`default_effect`.
+
+### What the model sees
+
+- **Reads** run straight through. Their output is fenced as untrusted data, and a high-risk injection
+  in it taints the session, so the next write needs a person.
+- **Writes** run in one step but are deduped, budgeted and audited.
+- **Destructive and external** calls return a preview and a token. Nothing happens until
+  `airlock_commit` is called with that token *and* a person has approved it.
+
+### Approving
+
+| Where | How |
+|---|---|
+| In the client | Clients that support MCP elicitation (form prompts) show an Approve / Reject prompt right in the chat, and the call completes in one step. |
+| Console | Open the URL the gateway prints. Pending actions, tools waiting for review, tainted sessions, recent activity and a kill switch. |
+| Terminal | `toolairlock gateway pending`, `toolairlock gateway approve <ref> --as <name>`, `reject`, `kill` / `kill --release` |
+| Webhook | `[[webhooks]] url = "https://..."` posts every pending action to Slack, Teams or your own service. |
+
+The model can't approve its own call: the client's identity is reserved. `approval_wait_seconds`
+lets a call wait for a decision instead of returning `approval_required`.
+
+### Tool pinning and poisoned descriptions
+
+The first time the gateway sees a tool it records a fingerprint of its name, description, schema and
+annotations in the lockfile. If a server later changes a definition (a "rug pull"), that tool is
+blocked until someone accepts it in the console or runs `toolairlock gateway pin`. Descriptions are
+also scanned for injection and for **cross-server shadowing**, where one server's tool description
+tries to change how another server's tool is used; those tools are quarantined. In CI:
+
+```bash
+toolairlock gateway pin --check -c airlock.toml   # exits 1 if any tool changed or is new
+```
+
+### Gateway limitations
+
+- Upstreams over stdio and streamable HTTP. The old HTTP+SSE transport (2024-11-05) isn't supported.
+- Server-to-client requests from upstreams (sampling, roots, elicitation) aren't forwarded yet.
+- In-client approval needs a client with elicitation support over stdio; everyone else uses the console, CLI or webhooks.
+- `structuredContent` is scanned for injections but passed through unchanged, since fencing would break its schema.
+- The console has one key (kept in a 0600 file next to your config); approver names are typed, not authenticated.
 
 ## Architecture
 

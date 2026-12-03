@@ -16,6 +16,17 @@ Taint now follows where data came from, not only what it says.
 - Demo: live header shows the toolairlock version, the summary lists taint sources, and the audit trail and verdict print even when the model API fails (exit 2).
 - Demo: `read_inbox` uses `check_senders`, new trusted `open_invoices` tool, per-argument rules on `pay_*` and `send_email`, approvers reject values that only appear in a mail.
 
+### MCP gateway
+
+- `toolairlock gateway`: a drop-in MCP proxy. Point Claude Desktop, Cursor or any MCP client at it and it fronts one or more upstream MCP servers (stdio or streamable HTTP) with no code change on either side.
+- Per-tool policy in `airlock.toml`: effect, approval, cost, idempotency, hide and deny rules by glob; reads pass through, writes run deduped and budgeted, destructive and external calls go through preview, approval and `airlock_commit`.
+- Approvals in the client (MCP elicitation), in a loopback web console, from the terminal (`gateway pending / approve / reject / kill`) or by webhook. The client can't approve its own calls.
+- Tool pinning: definitions are fingerprinted in a lockfile; a changed definition (rug pull) or a new tool can be blocked until reviewed. `gateway pin --check` for CI.
+- Tool poisoning checks: descriptions and schemas are scanned for injections and for cross-server shadowing (one server's description steering another server's tool); such tools are quarantined.
+- Upstream output is fenced as untrusted, high-risk content taints the session, and every decision lands in the hash-chained audit log.
+- Streamable HTTP serving (`--http`), with a bearer token required off loopback.
+- `examples/gateway/`: a zero-dependency notes MCP server and a 12-scene scripted demo.
+
 ## 0.1.1 (unreleased)
 
 - Send a `toolairlock/<version>` User-Agent on every HTTP request (model clients and the webhook approver). Groq's Cloudflare front rejected Python's default `Python-urllib` agent with HTTP 403 "error code: 1010".

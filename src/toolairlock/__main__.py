@@ -1,4 +1,4 @@
-"""Command line: ``python -m toolairlock verify audit.jsonl`` and ``python -m toolairlock scan "text"``."""
+"""Command line: ``toolairlock verify audit.jsonl``, ``toolairlock scan "text"`` and ``toolairlock gateway ...``."""
 
 from __future__ import annotations
 
@@ -12,12 +12,18 @@ from .injection import scan
 
 
 def main(argv: Optional[list[str]] = None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0] == "gateway":
+        from .gateway.cli import main as gateway_main
+
+        return gateway_main(argv[1:])
     parser = argparse.ArgumentParser(prog="toolairlock")
     sub = parser.add_subparsers(dest="cmd", required=True)
     v = sub.add_parser("verify", help="verify an audit log's hash chain")
     v.add_argument("path")
     s = sub.add_parser("scan", help="scan text (or stdin with -) for prompt injection")
     s.add_argument("text")
+    sub.add_parser("gateway", help="MCP gateway: toolairlock gateway --help")
     args = parser.parse_args(argv)
 
     if args.cmd == "verify":

@@ -113,3 +113,71 @@ def test_real_langgraph_interrupt_and_resume():
     tool_msg = final["messages"][-1]
     assert json.loads(tool_msg.content)["status"] == "committed"
     assert sent == ["acme:42.0"]
+
+
+def test_real_mcp_sdk_through_the_gateway(tmp_path):
+    """Official MCP SDK on both sides: an SDK client talks to the gateway, which fronts an SDK server."""
+    pytest.importorskip("mcp")
+    import sys
+
+    from mcp import ClientSession, StdioServerParameters, types
+    from mcp.client.stdio import stdio_client
+
+    server_cls = _mcp_server_class()
+    server_file = tmp_path / "sdk_server.py"
+    server_file.write_text(
+        f"""
+import sys
+from {server_cls.__module__} import {server_cls.__name__}
+
+srv = {server_cls.__name__}("sdk-demo")
+
+@srv.tool()
+def lookup(city: str) -> str:
+    \"\"\"Look up a city.\"\"\"
+    return f"{{city}} is sunny"
+
+@srv.tool()
+def transfer(to: str, amount: float) -> str:
+    \"\"\"Move money.\"\"\"
+    open({str(tmp_path / "ledger.txt")!r}, "a").write(f"{{to}}:{{amount}}\\n")
+    return "moved"
+
+srv.run()
+""",
+        encoding="utf-8",
+    )
+    cfg = tmp_path / "airlock.json"
+    cfg.write_text(
+        json.dumps(
+            {
+                "gateway": {"mode": "live", "console": False},
+                "servers": [{"name": "sdk", "command": sys.executable, "args": [str(server_file)]}],
+                "rules": [{"match": "lookup", "effect": "read"}, {"match": "transfer", "effect": "external"}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    asked: list[str] = []
+
+    async def on_elicit(context: Any, params: Any) -> Any:
+        asked.append(params.message)
+        return types.ElicitResult(action="accept", content={"decision": "approve"})
+
+    async def run() -> None:
+        params = StdioServerParameters(command=sys.executable, args=["-m", "toolairlock", "gateway", "-c", str(cfg)])
+        async with (
+            stdio_client(params) as (read, write),
+            ClientSession(read, write, elicitation_callback=on_elicit) as s,
+        ):
+            await s.initialize()
+            names = {t.name for t in (await s.list_tools()).tools}
+            assert {"lookup", "transfer", "airlock_commit"} <= names
+            got = await s.call_tool("lookup", {"city": "Pune"})
+            assert "Pune is sunny" in got.content[0].text and "untrusted" in got.content[0].text
+            done = await s.call_tool("transfer", {"to": "acct-1", "amount": 5})
+            assert not getattr(done, "is_error", getattr(done, "isError", False)), done.content
+            assert asked and "transfer" in asked[0] and "acct-1" in asked[0]
+
+    asyncio.run(run())
+    assert (tmp_path / "ledger.txt").read_text() == "acct-1:5.0\n"
