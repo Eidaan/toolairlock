@@ -694,9 +694,12 @@ def _python_call(rel: str, node: ast.Call, res: ScanResult) -> None:
             res.gateway_clients.append(Hit(rel, node.lineno, f"{last}({base.arg}={value or 'from config'})"))
         else:
             res.bare_clients.append(Hit(rel, node.lineno, f"{last}() with no base_url (relies on env or default)"))
-    elif last in DIRECT_SDK_CALLS and dotted.startswith("litellm"):
-        if not any(k.arg in BASE_URL_KWARGS for k in node.keywords):
-            res.bare_clients.append(Hit(rel, node.lineno, f"{dotted}() calls the provider directly"))
+    elif (
+        last in DIRECT_SDK_CALLS
+        and dotted.startswith("litellm")
+        and not any(k.arg in BASE_URL_KWARGS for k in node.keywords)
+    ):
+        res.bare_clients.append(Hit(rel, node.lineno, f"{dotted}() calls the provider directly"))
     if last in AGENT_CALLS or (last in ("Agent", "Crew") and _kw(node, "tools") is not None):
         res.agent_frameworks.append(Hit(rel, node.lineno, f"{last}()"))
     if last in RETRIEVAL_ATTRS or (last == "query" and (_kw(node, "query_texts") or _kw(node, "query_embeddings"))):
