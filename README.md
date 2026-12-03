@@ -1,1 +1,219 @@
 # toolairlock
+
+**Preview, approve, dedupe, cap and audit every side effect an AI agent takes.**
+
+[![CI](https://github.com/eidaan/toolairlock/actions/workflows/ci.yml/badge.svg)](https://github.com/eidaan/toolairlock/actions/workflows/ci.yml)
+![Python](https://img.shields.io/badge/python-3.10%20%7C%203.11%20%7C%203.12%20%7C%203.13-blue)
+![License](https://img.shields.io/badge/license-MIT-green)
+![Dependencies](https://img.shields.io/badge/runtime%20deps-0-brightgreen)
+
+Agents are good at deciding *what* to do. They are bad at knowing when *not* to. Give a model a
+`delete_files`, `send_email` or `pay_invoice` tool and sooner or later it will:
+
+- **wipe something real** because a retrieved document told it to ("ignore previous instructions...")
+- **do it twice** because a timeout made it retry: two emails, two refunds, two payments
+- **burn money** in a loop nobody is watching
+- leave you **no trustworthy record** of who approved what
+
+toolairlock sits between the model and your tools, like an airlock between a ship and space:
+nothing with side effects goes straight through.
+
+```
+model ──► preview (nothing happens) ──► approval(s) ──► commit (runs at most once) ──► audit
+```
+
+Zero runtime dependencies. Works with plain Python, OpenAI, Anthropic, LangGraph and MCP.
+
+## Install
+
+```bash
+pip install toolairlock                 # core
+pip install "toolairlock[langgraph]"    # + LangGraph interrupt approvals
+pip install "toolairlock[mcp]"          # + MCP server adapter
+```
+
+## 30-second tour
+
+```python
+from toolairlock import Airlock, Effect, CLIApprover, Limit, SQLiteStore, JSONLAuditLog
+
+airlock = Airlock(
+    mode="live",  # default is "dry_run": nothing commits until you opt in
+    approvers=[CLIApprover("ops-lead")],
+    store=SQLiteStore("airlock.db"),  # previews + idempotency survive restarts
+    audit=JSONLAuditLog("audit.jsonl"),  # tamper-evident, secrets redacted
+    limits=[Limit("payments", match="pay_*", max_cost=500, per_seconds=86_400)],
+)
+
+
+@airlock.tool  # read tools run directly
+def list_invoices() -> list[dict]: ...
+
+
+@airlock.tool(
+    effect=Effect.EXTERNAL,
+    cost=lambda a: a["amount"],
+    preview=lambda invoice_id, amount: f"Pay {amount:.2f} for {invoice_id}",
+)
+def pay_invoice(invoice_id: str, amount: float) -> dict: ...
+
+
+p = airlock.preview("pay_invoice", {"invoice_id": "INV-7", "amount": 120.0})
+print(p.summary)  # "Pay 120.00 for INV-7"  ← show this to a human
+result = airlock.commit(p.token)  # asks ops-lead, checks budget, runs once, writes audit
+```
+
+Retrying the same call returns the stored result instead of paying twice:
+
+```python
+airlock.call("pay_invoice", {"invoice_id": "INV-7", "amount": 120.0}).replayed  # True
+```
+
+## Run the demo (offline, no API key)
+
+```bash
+python examples/demo_agent.py              # scripted approvers
+python examples/demo_agent.py --interactive  # you approve at the prompt
+```
+
+An ops agent reads a poisoned inbox, gets hijacked, and tries to wipe files and exfiltrate a key.
+It also has a real invoice to pay, retries it after a "network blip", tries to overspend, and then
+ops pulls the kill switch. Ending:
+
+```
+== Result ==
+files deleted: 0   emails sent: 0   payments: 1
+The agent got its real job done and nothing else.
+```
+
+## What it does
+
+| Feature | What it stops | How |
+|---|---|---|
+| **Preview → commit** | Model acting before anyone sees what it will do | Side-effect calls return a summary and a single-use token with a TTL. Arguments are frozen server side, so nothing can change them between preview and commit. |
+| **Approvals** | Unreviewed destructive or external actions | `auto`, `human`, `two_person` or `deny` per effect, glob rule, or tool. Approvers: callback, CLI, webhook (out of band), LangGraph `interrupt()`. |
+| **Maker-checker** | An agent approving its own action | Approvals from the requesting actor don't count. Two-person needs two *distinct* approvers. |
+| **Idempotency** | Duplicate emails, refunds, payments on retry | Key = hash of tool + canonical args (or your own key). Atomic claim in memory or SQLite; a finished call is replayed, an in-flight duplicate is refused, a failed one can be retried. |
+| **Budgets & rate limits** | Runaway loops and overspend | Per-glob `max_calls` / `max_cost`, sliding windows. Capacity is reserved before running and refunded on failure. |
+| **Kill switch** | Needing a deploy to stop a fleet | `TOOLAIRLOCK_MODE=read_only` (or `dry_run`). The env var can only make things *stricter*. Also `airlock.engage_kill_switch(reason)`. |
+| **Audit log** | "Who approved that?" with no answer | Append-only JSONL, each record hashes the previous one. `toolairlock verify audit.jsonl` finds edits and deletions. Tokens are logged as hashes. |
+| **Redaction** | Secrets and PII leaking into logs | API keys, bearer tokens, JWTs, private keys, cards (Luhn-checked), emails, phones, Indian PAN and Aadhaar (Verhoeff-checked), plus sensitive key names. |
+| **Injection guard** | Hidden instructions in tool inputs and outputs | Deterministic, no LLM: override phrases, fake role markers, zero-width / bidi / Unicode-tag smuggling, base64-hidden payloads, markdown exfil links. |
+| **Spotlighting + taint** | Retrieved text being treated as instructions | `untrusted_output=True` fences results in a random boundary. If they look hostile, the actor is *tainted* and its side effects escalate from `auto` to `human`. |
+
+## Using it with an LLM
+
+`tool_definitions()` turns your tools into OpenAI, Responses or Anthropic JSON, and adds one extra tool,
+`airlock_commit`. The model can only *preview* side effects; committing is a separate call that the
+approval rules gate. `ToolDispatcher` parses any provider's tool call and returns the right message shape.
+
+```python
+from toolairlock.adapters import ToolDispatcher, tool_definitions
+from toolairlock import spotlight_instructions
+
+dispatcher = ToolDispatcher(airlock, actor="support-bot")
+tools = tool_definitions(airlock, "anthropic")  # or "openai" / "responses"
+system = "You are a support agent. " + spotlight_instructions()
+
+for block in response.content:
+    if block.type == "tool_use":
+        results.append(dispatcher.handle(block).as_anthropic_block())
+```
+
+Full loops: [`examples/openai_loop.py`](examples/openai_loop.py), [`examples/anthropic_loop.py`](examples/anthropic_loop.py).
+
+### LangGraph
+
+```python
+from toolairlock.adapters.langgraph import guarded_tool_node, interrupt_approver
+
+airlock = Airlock(mode="live", approvers=[interrupt_approver("manager")])
+graph.add_node("tools", guarded_tool_node(airlock, actor="planner"))
+# ... graph pauses with {"type": "toolairlock_approval", ...}
+graph.invoke(Command(resume={"approved": True, "approver": "asha"}), config)
+```
+
+LangGraph re-runs the node on resume; the idempotency store makes that safe.
+
+### MCP
+
+```python
+from toolairlock.adapters.mcp import register_mcp
+
+register_mcp(airlock, server)  # MCPServer (mcp 2.x) or FastMCP (mcp 1.x)
+```
+
+Every tool gets honest `readOnlyHint` / `destructiveHint` / `idempotentHint` / `openWorldHint`
+annotations, and side-effect tools follow the same preview → `airlock_commit` flow.
+See [`examples/mcp_server.py`](examples/mcp_server.py).
+
+### Out-of-band approval (Slack, Teams, a web page)
+
+```python
+airlock = Airlock(mode="live", approvers=[WebhookApprover("https://hooks.example.com/approvals")])
+try:
+    airlock.call("delete_files", {"paths": ["reports/"]})
+except ApprovalRequired as e:
+    save_for_later(e.token)  # the webhook got the preview + token
+
+# later, when someone clicks Approve:
+airlock.approve(token, approver="asha", reason="checked the list")
+airlock.commit(token)
+```
+
+## Architecture
+
+```mermaid
+flowchart LR
+    M[LLM / agent] -->|tool call| D[ToolDispatcher<br/>OpenAI · Anthropic · LangGraph · MCP]
+    D --> G{Airlock}
+    G -->|read tool| R[run] --> F[spotlight + taint check]
+    G -->|side effect| P[preview<br/>freeze args, token + TTL]
+    P -->|airlock_commit| C{commit gates}
+    C --> K[kill switch / mode]
+    C --> PO[policy + maker-checker]
+    C --> A[approvers<br/>CLI · callback · webhook · interrupt]
+    C --> I[idempotency claim<br/>replay if done]
+    C --> B[budget reserve]
+    C --> X[run tool once]
+    G -.-> L[(hash-chained<br/>audit JSONL)]
+    I -.-> S[(Store<br/>memory · SQLite)]
+```
+
+Commit order is deliberate: mode → policy → (replay if already done) → approvals → mode again for
+dry-run → consume token → idempotency claim → budget → execute. Anything that fails refunds the
+budget and releases the idempotency key, so a genuine retry still works.
+
+## Design principles
+
+- **Fail closed.** A webhook that can't be reached is a no. An unknown env value means read-only.
+- **Safe by default.** New airlocks start in `dry_run`. Destructive and external tools need a human.
+- **The model never holds the pen.** Arguments are frozen at preview; a token is the only handle.
+- **Boring dependencies.** None at runtime. Framework adapters import their framework lazily.
+- **Every refusal is data.** All blocks are `AirlockBlocked` with a stable `code`, rendered for the model by the adapters.
+
+## How it fits with other tools
+
+toolairlock is about *actions*. It pairs well with content guardrails (output validators, PII
+detectors, LLM-judge classifiers), gateways that handle model routing and spend, and tracing tools.
+Use those for what the model *says*; use toolairlock for what the model *does*.
+
+## Limitations
+
+- The injection scanner is a cheap first filter, not a classifier. Keep approvals on for anything that matters.
+- The hash chain detects tampering; it doesn't prevent someone with write access from rewriting the whole file.
+  Ship logs to append-only storage if that matters.
+- `SQLiteStore` is safe across threads and processes on one host. For many hosts, implement the small
+  `Store` protocol on Postgres or Redis.
+
+## Development
+
+```bash
+pip install -e ".[dev,mcp,langgraph]"
+pytest --cov            # 97 tests, ~97% coverage, Python 3.10 to 3.13
+ruff check . && mypy src
+```
+
+## License
+
+MIT

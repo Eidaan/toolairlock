@@ -1,0 +1,16 @@
+# Changelog
+
+## 0.1.0 (unreleased)
+
+First public version.
+
+- `Airlock` with preview → approve → commit for side-effect tools, single-use tokens with TTL
+- Approval modes: auto, human, two-person, deny; maker-checker by default
+- Approvers: callback, CLI, webhook (out of band), LangGraph `interrupt()`
+- Idempotency: in-memory and SQLite stores, replay instead of re-execute
+- Budgets and rate limits with reservation and refund
+- Kill switch: `TOOLAIRLOCK_MODE` env var can only tighten the mode
+- Tamper-evident JSONL audit log with hash chain and `toolairlock verify`
+- Redaction of secrets and PII (Luhn and Verhoeff checked) before logging
+- LLM-free prompt-injection scanner, spotlighting, and taint escalation
+- Adapters: OpenAI (Chat + Responses), Anthropic, LangChain-style calls, LangGraph node, MCP server (SDK 1.x and 2.x)
