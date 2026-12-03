@@ -1,0 +1,36 @@
+# Central gateway config. Apps never hold provider keys: they get a virtual key from this gateway.
+# Model names below are examples; use dated or versioned ids so the register can pin them.
+
+model_list:
+  - model_name: gpt-4o-mini-2024-07-18
+    litellm_params:
+      model: openai/gpt-4o-mini-2024-07-18
+      api_key: os.environ/OPENAI_API_KEY
+  - model_name: claude-haiku-4-5-20251001
+    litellm_params:
+      model: anthropic/claude-haiku-4-5-20251001
+      api_key: os.environ/ANTHROPIC_API_KEY
+
+guardrails:
+  # Mask personal data in every prompt before it leaves for a provider.
+  - guardrail_name: pii-mask-input
+    litellm_params:
+      guardrail: presidio
+      mode: pre_call
+      default_on: true
+  # Mask personal data the model echoes back.
+  - guardrail_name: pii-mask-output
+    litellm_params:
+      guardrail: presidio
+      mode: post_call
+      default_on: true
+
+litellm_settings:
+  # One tracing backend for every app; traces carry the app:<name> and use-case:<x> tags.
+  success_callback: ["langfuse"]
+  failure_callback: ["langfuse"]
+  drop_params: true
+
+general_settings:
+  master_key: os.environ/LITELLM_MASTER_KEY
+  database_url: os.environ/DATABASE_URL

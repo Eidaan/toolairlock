@@ -32,6 +32,7 @@ pip install toolairlock                 # core
 pip install "toolairlock[langgraph]"    # + LangGraph interrupt approvals
 pip install "toolairlock[mcp]"          # + MCP server adapter
 pip install "toolairlock[gateway]"      # MCP gateway (only adds tomli on Python 3.10)
+pip install "toolairlock[govern]"       # + governance as code for whole AI systems (adds PyYAML)
 ```
 
 ## 30-second tour
@@ -500,6 +501,76 @@ toolairlock gateway pin --check -c airlock.toml   # exits 1 if any tool changed 
 - `structuredContent` is scanned for injections but passed through unchanged, since fencing would break its schema.
 - The console has one key (kept in a 0600 file next to your config); approver names are typed, not authenticated.
 
+
+## Governance as code: `toolairlock govern`
+
+The airlock guards one agent's actions. `toolairlock govern` applies the same idea to every AI
+system you run: sort each one into a tier, give it the baseline that tier needs, keep the heavy
+lifting central, and prove compliance from live evidence instead of a questionnaire.
+
+| Tier | What the code does | Adds on top of the tier below |
+|---|---|---|
+| A | no model calls | inventory, owner, reviewer approval, no secrets in the repo |
+| B | calls an LLM | central gateway key with budget, rate limits and a model allowlist; tags; tracing; PII guard; evals and red team in CI; pinned, approved models |
+| C | RAG | classified knowledge sources, retrieval evals, indirect-injection tests |
+| D | agentic (tools) | every tool declared with its effect, approval for side effects, hash-chained audit, limits and kill switch, excessive-agency tests |
+
+```mermaid
+flowchart LR
+  subgraph apps[Apps: thin integration]
+    A1[app 1<br/>own key, tags] --> GW
+    A2[app 2<br/>own key, tags] --> GW
+    A3[agent<br/>+ airlock] --> GW
+  end
+  GW[LLM gateway<br/>LiteLLM: keys, budgets,<br/>allowlist, PII guardrail] --> P[model providers]
+  GW --> T[tracing<br/>Langfuse]
+  R[(ai-register.yaml<br/>tier, owner, models,<br/>tools, approval)] --> C
+  GW -. read-only, app's own key .-> C[toolairlock govern check]
+  T -. read-only .-> C
+  C --> S[score, blockers,<br/>OWASP LLM Top 10 and<br/>NIST AI RMF coverage]
+```
+
+```bash
+toolairlock govern classify ./my-app                 # tier from the code, not from a form
+toolairlock govern init ./my-app --app my-app --owner Eidaan
+#   writes: register entry, governance/llm.py (gateway client with tags), pii_guard.py,
+#   action_guard.py (tier D, built on the airlock), versioned prompt, promptfoo evals + red team,
+#   GitHub or GitLab CI that runs them and the governance check
+toolairlock govern keyspec --app my-app              # the gateway key request: budget, rpm, models, tags
+toolairlock govern approve --app my-app --reviewer Mansi   # bound to the entry's hash; any edit makes it stale
+toolairlock govern check --app my-app --fail-under 80      # code + CI + live gateway and tracing reads
+toolairlock govern stack --out deploy                # reference central stack (docker compose)
+```
+
+What makes it evidence and not a checklist:
+
+- **The code decides the tier.** An app registered as "just an LLM call" that defines tools is checked as tier D.
+- **Live reads with the app's own key.** Budget, allowlist, real models used, tag coverage and trace
+  coverage come from the gateway's and tracer's read APIs. If they can't be reached the control is
+  `unverified`, never `pass`.
+- **Approvals expire.** An approval is bound to a hash of the register entry and to a max age; the owner can't approve their own app.
+- **Mapped, not certified.** Each of the 26 controls maps to OWASP LLM Top 10 (2025) and NIST AI RMF
+  subcategories. The mappings are indicative.
+
+Run the whole story offline, no keys or containers (a local fake gateway answers the same endpoints):
+
+```console
+$ python examples/governance/walkthrough.py
+...
+support-desk-legacy: 10/100, ungoverned (tier D; 2 pass, 0 warn, 19 fail, 3 unverified)
+  ! INV-02 declared tier B but the code is tier D (agentic (tools / actions)); checking against tier D
+  ! GW-01 code calls a model provider directly
+...
+support-desk: 100/100, governed (tier D; 24 pass, 0 warn, 0 fail, 0 unverified)
+...
+INV-03 fail: approval by Mansi on 2026-12-03 is stale: the entry changed after it
+```
+
+Against a real LiteLLM proxy (v1.112.1, in Docker), the generated client's tagged calls passed every
+gateway control, and the one call to an unapproved model was refused by the key and shows up as
+evidence. See [docs/governance.md](docs/governance.md) for that run, the control list and how to plug
+in another gateway or tracer.
+
 ## Architecture
 
 ```mermaid
@@ -560,6 +631,10 @@ toolairlock is about *actions*. It pairs well with content guardrails (output va
 detectors, LLM-judge classifiers), gateways that handle model routing and spend, and tracing tools.
 Use those for what the model *says*; use toolairlock for what the model *does*.
 
+`toolairlock govern` doesn't replace any of them either. LiteLLM, Langfuse, Presidio and promptfoo do
+the work; `govern` wires an app into them with a thin integration and then checks, from their own read
+APIs, that the wiring is real.
+
 ## Limitations
 
 - The injection scanner is a cheap first filter, not a classifier. Keep approvals on for anything that matters.
@@ -579,7 +654,7 @@ Use those for what the model *says*; use toolairlock for what the model *does*.
 
 ```bash
 pip install -e ".[dev,mcp,langgraph]"
-pytest --cov            # 254 tests, ~97% coverage, Python 3.10 to 3.13
+pytest --cov            # 352 tests, ~92% coverage, Python 3.10 to 3.13
 ruff check . && mypy src
 ```
 

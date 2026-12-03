@@ -1,0 +1,66 @@
+# Reference central stack for toolairlock govern: one gateway and one PII guard for every app.
+#
+#   cp .env.example .env   # then fill in real secrets
+#   docker compose up -d
+#
+# Tracing: run Langfuse next to this with its official compose file (see README.md), or point
+# LANGFUSE_HOST at an existing Langfuse.
+
+name: ai-governance
+
+services:
+  gateway:
+    # LiteLLM proxy: virtual keys per app, budgets, rate limits, model allowlists, guardrails, spend logs.
+    image: litellm/litellm:${LITELLM_TAG:-v1.112.1}
+    command: ["--config", "/app/config.yaml", "--port", "4000"]
+    ports:
+      - "4000:4000"
+    volumes:
+      - ./litellm-config.yaml:/app/config.yaml:ro
+    environment:
+      LITELLM_MASTER_KEY: ${LITELLM_MASTER_KEY:?set LITELLM_MASTER_KEY in .env}
+      LITELLM_SALT_KEY: ${LITELLM_SALT_KEY:?set LITELLM_SALT_KEY in .env}
+      DATABASE_URL: postgresql://litellm:${GATEWAY_DB_PASSWORD:?set GATEWAY_DB_PASSWORD}@gateway-db:5432/litellm
+      STORE_MODEL_IN_DB: "False"
+      PRESIDIO_ANALYZER_API_BASE: http://pii-analyzer:3000
+      PRESIDIO_ANONYMIZER_API_BASE: http://pii-anonymizer:3000
+      LANGFUSE_HOST: ${LANGFUSE_HOST:-http://langfuse-web:3000}
+      LANGFUSE_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:-}
+      LANGFUSE_SECRET_KEY: ${LANGFUSE_SECRET_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+    depends_on:
+      gateway-db:
+        condition: service_healthy
+      pii-analyzer:
+        condition: service_started
+      pii-anonymizer:
+        condition: service_started
+    restart: unless-stopped
+
+  gateway-db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: litellm
+      POSTGRES_PASSWORD: ${GATEWAY_DB_PASSWORD:?set GATEWAY_DB_PASSWORD}
+      POSTGRES_DB: litellm
+    volumes:
+      - gateway-db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U litellm -d litellm"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+
+  pii-analyzer:
+    # Microsoft Presidio: finds personal data. The gateway calls it before every prompt leaves.
+    image: mcr.microsoft.com/presidio-analyzer:${PRESIDIO_TAG:-latest}
+    restart: unless-stopped
+
+  pii-anonymizer:
+    image: mcr.microsoft.com/presidio-anonymizer:${PRESIDIO_TAG:-latest}
+    restart: unless-stopped
+
+volumes:
+  gateway-db:
