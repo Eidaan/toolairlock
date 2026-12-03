@@ -228,16 +228,23 @@ from untrusted content, with no trusted source vouching for it?*
 ```python
 from toolairlock import Airlock, Policy, check_senders
 
-airlock = Airlock(policy=Policy(arg_rules={
-    "pay_*": {"account": "deny", "payee": "two_person", "invoice_id": "two_person"},
-    "send_email": {"to": "deny"},
-}))
+airlock = Airlock(
+    policy=Policy(
+        arg_rules={
+            "pay_*": {"account": "deny", "payee": "two_person", "invoice_id": "two_person"},
+            "send_email": {"to": "deny"},
+        }
+    )
+)
 
-@airlock.tool(output_check=check_senders(["acme-supplies.example"]))   # untrusted + sender check
+
+@airlock.tool(output_check=check_senders(["acme-supplies.example"]))  # untrusted + sender check
 def read_inbox() -> list[dict]: ...
 
-@airlock.tool(trusted_output=True)                                      # vouches for its values
+
+@airlock.tool(trusted_output=True)  # vouches for its values
 def open_invoices() -> list[dict]: ...
+
 
 # after read_inbox, a call that uses the mail's bank account is refused:
 #   TaintedArgument: pay_invoice refused: account came from read_inbox (high: lookalike_sender)
