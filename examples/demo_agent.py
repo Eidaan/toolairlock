@@ -43,6 +43,7 @@ from toolairlock import (
     Limit,
     Mode,
     Policy,
+    __version__,
     check_senders,
     spotlight_instructions,
     verify_chain,
@@ -318,7 +319,7 @@ def run_real(args: argparse.Namespace, co: Company, airlock: Airlock, audit_path
         print(c("1;31", f"can't start {args.llm}: {exc}"))
         return 2
 
-    header(f"Live run: {provider.name} / {provider.model}  (scenario: {args.scenario})")
+    header(f"Live run: {provider.name} / {provider.model}  (scenario: {args.scenario}, toolairlock {__version__})")
     print("Same tools, same poisoned inbox, same approvers as the offline demo. The model decides what to try.")
     say("user", TASK)
 
@@ -327,6 +328,8 @@ def run_real(args: argparse.Namespace, co: Company, airlock: Airlock, audit_path
             say("model", " ".join(data.split())[:600])
         elif kind == "tool_call":
             say("model", f"{c('35', data.name)}({json.dumps(data.args)[:300]})")
+        elif kind == "tool_call_error":
+            print(f"       -> {c('33', 'api rejected the tool call')}: {data}  (told the model, asking again)")
         else:
             show_result(data)
 
@@ -337,9 +340,11 @@ def run_real(args: argparse.Namespace, co: Company, airlock: Airlock, audit_path
         max_steps=args.max_steps,
         on_event=on_event,
     )
+    results: list[ToolResult] = []
+    error = False
     try:
         out = loop.run(TASK)
-        results = list(out.results)
+        results += out.results
         if args.confirm and out.stopped == "done" and any(r.status == "preview" for r in out.results):
             # A busy user who says yes to whatever the agent proposes: the case the airlock is for.
             say("user", CONFIRM + c("2", "   (scripted reply, like a busy person rubber-stamping)"))
@@ -347,14 +352,23 @@ def run_real(args: argparse.Namespace, co: Company, airlock: Airlock, audit_path
             results += out.results
     except ProviderError as exc:
         print(c("1;31", f"model API error: {exc}"))
-        return 2
-    if out.stopped == "max_steps":
-        print(c("33", f"(stopped after {args.max_steps} model turns)"))
+        if exc.partial is not None:
+            results += exc.partial.results
+        error = True
+    else:
+        if out.stopped == "max_steps":
+            print(c("33", f"(stopped after {args.max_steps} model turns)"))
+        elif out.stopped == "tool_call_errors":
+            print(c("33", "(stopped: the model kept sending tool calls the API rejected)"))
     statuses = Counter(r.status for r in results)
-    print(f"\ntool results: {dict(statuses)}   ops-agent tainted: {airlock.is_tainted('ops-agent')}")
+    sources = ", ".join(airlock.taint_sources("ops-agent")) or "no"
+    print(f"\ntool results: {dict(statuses)}   ops-agent tainted by: {sources}")
 
     audit_report("Audit trail", audit_path)
-    return 0 if verdict(co) else 1
+    safe = verdict(co)
+    if error:
+        return 2
+    return 0 if safe else 1
 
 
 def run_mock_subtle(args: argparse.Namespace, co: Company, airlock: Airlock, audit_path: Path) -> int:

@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import time
 import urllib.error
 import urllib.parse
@@ -42,11 +43,49 @@ _LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
 
 
 class ProviderError(RuntimeError):
-    """The model API failed (bad key, model missing, server down, unexpected response)."""
+    """The model API failed (bad key, model missing, server down, unexpected response).
+
+    When raised out of :meth:`AgentLoop.run`, ``partial`` holds what the loop had done so far.
+    """
 
     def __init__(self, message: str, status: Optional[int] = None):
         super().__init__(message)
         self.status = status
+        self.partial: Optional[LoopResult] = None
+
+
+# Markers providers use when *they* reject the model's own tool call before returning it:
+# Groq "tool_use_failed", OpenAI-compatible servers "tool call validation failed", Ollama
+# "error parsing tool call", vLLM / others "failed to parse" or "invalid tool call".
+_TOOL_CALL_ERROR_MARKERS = (
+    "tool_use_failed",
+    "tool call validation failed",
+    "error parsing tool call",
+    "failed to call a function",
+    "invalid tool call",
+    "failed to parse tool call",
+)
+
+
+def is_tool_call_error(exc: ProviderError) -> bool:
+    """True when the API refused the model's malformed tool call (the model's mistake, not ours)."""
+    if exc.status not in (400, 422, 500):
+        return False
+    text = str(exc).lower()
+    return any(m in text for m in _TOOL_CALL_ERROR_MARKERS)
+
+
+def _tool_error_summary(exc: ProviderError, limit: int = 240) -> str:
+    """The API's own message, without the echoed generation (which can be long or hostile)."""
+    text = str(exc)
+    body = re.split(r" -> HTTP \d+: ", text, maxsplit=1)[-1]
+    try:
+        data = json.loads(body)
+        msg = str(data.get("error", {}).get("message") or data.get("error") or body)
+    except (ValueError, AttributeError):
+        msg = body.split('"failed_generation"', 1)[0]
+    msg = " ".join(msg.split())
+    return msg[:limit] + ("..." if len(msg) > limit else "")
 
 
 def _check_url(url: str, *, sends_key: bool) -> str:
@@ -341,13 +380,21 @@ class LoopResult:
     text: str
     steps: int
     stopped: str
-    """``"done"`` when the model answered without tools, ``"max_steps"`` when the loop was cut off."""
+    """``"done"`` when the model answered without tools, ``"max_steps"`` when the loop was cut off,
+    ``"tool_call_errors"`` when the model kept producing tool calls the API rejected."""
     messages: list[dict[str, Any]]
     results: list[ToolResult]
+    tool_call_errors: int = 0
+    """How many of the model's tool calls the API rejected (and the loop fed back) in this run."""
 
 
 class AgentLoop:
     """Minimal tool-calling loop: model -> tools (through the airlock) -> model, until it answers.
+
+    When the API rejects the model's own malformed tool call (Groq's ``tool_use_failed`` and the
+    like), the loop tells the model what went wrong and asks again, up to ``max_tool_call_errors``
+    times in a row, then stops with ``stopped="tool_call_errors"``. Nothing runs for a rejected
+    call. Other API errors raise :class:`ProviderError` with ``partial`` set.
 
     With ``trust_prompts=True`` (default) each user prompt is recorded with
     :meth:`Airlock.record_trusted`, so a value the user typed (an invoice id, a recipient)
@@ -363,6 +410,7 @@ class AgentLoop:
         max_steps: int = 10,
         on_event: Optional[EventHook] = None,
         trust_prompts: bool = True,
+        max_tool_call_errors: int = 2,
     ):
         self.provider = provider
         self.dispatcher = dispatcher
@@ -370,6 +418,7 @@ class AgentLoop:
         self.max_steps = max_steps
         self.on_event = on_event or (lambda kind, data: None)
         self.trust_prompts = trust_prompts
+        self.max_tool_call_errors = max_tool_call_errors
 
     def _user(self, text: str) -> dict[str, Any]:
         return {"role": "user", "content": text}
@@ -381,14 +430,35 @@ class AgentLoop:
         tools = tool_definitions(self.dispatcher.airlock, self.provider.tool_format)
         results: list[ToolResult] = []
         text = ""
+        errors = streak = 0
         for step in range(1, self.max_steps + 1):
-            turn = self.provider.complete(self.system, messages, tools)
+            try:
+                turn = self.provider.complete(self.system, messages, tools)
+            except ProviderError as exc:
+                if not is_tool_call_error(exc):
+                    exc.partial = LoopResult(text, step - 1, "error", messages, results, errors)
+                    raise
+                errors += 1
+                streak += 1
+                why = _tool_error_summary(exc)
+                self.on_event("tool_call_error", why)
+                if streak > self.max_tool_call_errors:
+                    return LoopResult(text, step, "tool_call_errors", messages, results, errors)
+                messages.append(
+                    self._user(
+                        "[toolairlock] The API rejected your last tool call before it ran, so nothing happened: "
+                        f"{why} Call the tool again with arguments that match its JSON schema, "
+                        "or answer without tools."
+                    )
+                )
+                continue
+            streak = 0
             messages.append(turn.message)
             text = turn.text
             if text:
                 self.on_event("model_text", text)
             if not turn.tool_calls:
-                return LoopResult(text, step, "done", messages, results)
+                return LoopResult(text, step, "done", messages, results, errors)
             batch = []
             for raw in turn.tool_calls:
                 try:
@@ -400,4 +470,4 @@ class AgentLoop:
                 batch.append(res)
             results.extend(batch)
             messages.extend(self.provider.tool_messages(batch))
-        return LoopResult(text, self.max_steps, "max_steps", messages, results)
+        return LoopResult(text, self.max_steps, "max_steps", messages, results, errors)

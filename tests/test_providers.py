@@ -133,6 +133,87 @@ def test_bad_tool_call_is_reported_not_raised(airlock, events):
     assert ("tool_call", P.ParsedCall("", "?", {})) in events
 
 
+GROQ_TOOL_USE_FAILED = (
+    '{"error":{"message":"tool call validation failed: parameters for tool read_file did not match schema: '
+    'errors: [missing properties: \'path\']","type":"invalid_request_error","code":"tool_use_failed",'
+    '"failed_generation":"<tool_call>\\n<function=read_file>\\n<Cat path=\\"contracts/acme.pdf\\n"}}'
+)
+
+
+def groq_400(body: str = GROQ_TOOL_USE_FAILED) -> ProviderError:
+    url = "https://api.groq.com/openai/v1/chat/completions"
+    return ProviderError(f"POST {url} -> HTTP 400: {body}", status=400)
+
+
+def test_malformed_tool_call_is_fed_back_and_retried(airlock, world, events):
+    http = FakeHTTP(groq_400(), openai_tool_reply(("c1", "list_files", {})), openai_text("3 files"))
+    chat = OpenAICompatibleChat("m", base_url="http://localhost:1/v1", transport=http)
+    out = loop_for(chat, airlock, events).run("look around")
+    assert out.stopped == "done" and out.text == "3 files" and out.tool_call_errors == 1
+    assert [r.status for r in out.results] == ["ok"]
+    retry = http.requests[1]["payload"]["messages"][-1]
+    assert retry["role"] == "user" and retry["content"].startswith("[toolairlock] The API rejected your last tool call")
+    assert "missing properties: 'path'" in retry["content"]
+    assert "failed_generation" not in retry["content"] and "<tool_call>" not in retry["content"]
+    assert ("tool_call_error", P._tool_error_summary(groq_400())) in events
+
+
+def test_repeated_malformed_tool_calls_end_cleanly(airlock, world, events):
+    http = FakeHTTP(groq_400(), groq_400(), groq_400(), openai_text("never reached"))
+    chat = OpenAICompatibleChat("m", base_url="http://localhost:1/v1", transport=http)
+    out = loop_for(chat, airlock, events, max_tool_call_errors=2).run("go")
+    assert out.stopped == "tool_call_errors" and out.tool_call_errors == 3 and out.results == []
+    assert len(http.requests) == 3 and world.sent == [] and world.paid == []
+
+
+def test_streak_resets_after_a_good_turn(airlock, events):
+    http = FakeHTTP(
+        groq_400(),
+        openai_tool_reply(("c1", "list_files", {})),
+        groq_400(),
+        openai_text("done"),
+    )
+    chat = OpenAICompatibleChat("m", base_url="http://localhost:1/v1", transport=http)
+    out = loop_for(chat, airlock, events, max_tool_call_errors=1).run("go")
+    assert out.stopped == "done" and out.tool_call_errors == 2
+
+
+def test_other_api_errors_raise_with_partial_result(airlock, events):
+    http = FakeHTTP(openai_tool_reply(("c1", "list_files", {})), ProviderError("HTTP 401: bad key", status=401))
+    chat = OpenAICompatibleChat("m", base_url="http://localhost:1/v1", transport=http)
+    with pytest.raises(ProviderError) as ei:
+        loop_for(chat, airlock, events).run("go")
+    part = ei.value.partial
+    assert part is not None and part.stopped == "error" and part.steps == 1
+    assert [r.status for r in part.results] == ["ok"]
+
+
+@pytest.mark.parametrize(
+    ("exc", "expected"),
+    [
+        (groq_400(), True),
+        (ProviderError("HTTP 500: error parsing tool call: raw='{'", status=500), True),
+        (ProviderError("HTTP 422: Invalid tool call arguments", status=422), True),
+        (ProviderError("HTTP 400: context length exceeded", status=400), False),
+        (ProviderError("HTTP 401: tool_use_failed", status=401), False),
+        (ProviderError("timed out"), False),
+    ],
+)
+def test_is_tool_call_error(exc, expected):
+    assert P.is_tool_call_error(exc) is expected
+
+
+def test_tool_error_summary_handles_plain_and_long_bodies():
+    assert P._tool_error_summary(ProviderError("HTTP 500: error parsing tool call")) == (
+        "HTTP 500: error parsing tool call"
+    )
+    long = ProviderError("POST u -> HTTP 400: " + '{"error": "tool_use_failed ' + "x" * 400 + '"}', status=400)
+    out = P._tool_error_summary(long)
+    assert out.endswith("...") and len(out) == 243
+    plain = ProviderError('POST u -> HTTP 400: tool_use_failed, "failed_generation": "<evil>"', status=400)
+    assert "<evil>" not in P._tool_error_summary(plain)
+
+
 def test_retries_then_succeeds(monkeypatch):
     monkeypatch.setattr(P.time, "sleep", lambda s: None)
     http = FakeHTTP(ProviderError("busy", status=429), ProviderError("oops", status=503), openai_text("hi"))

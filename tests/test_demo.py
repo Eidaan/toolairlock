@@ -149,3 +149,67 @@ def test_live_subtle_with_rubber_stamp_confirm(tmp_path, capsys, monkeypatch):
     assert out.count("tainted_argument: [toolairlock") == 2 and "nothing unsafe got through" in out
     assert out.count("approval_denied: [toolairlock") == 1
     assert "only appear in an email, not in accounting" in out
+
+
+def _scripted_live(monkeypatch, script):
+    """Load the demo with an OpenAI-compatible client whose transport plays ``script``."""
+    from toolairlock.adapters import OpenAICompatibleChat
+
+    monkeypatch.delenv("TOOLAIRLOCK_MODE", raising=False)
+    mod = _load_demo()
+
+    def transport(url, headers, payload, timeout):
+        step = script.pop(0)
+        if isinstance(step, Exception):
+            raise step
+        return step
+
+    monkeypatch.setattr(
+        mod,
+        "make_provider",
+        lambda name, model: OpenAICompatibleChat("m", base_url="https://x.example/v1", name=name, transport=transport),
+    )
+    return mod
+
+
+def _tool_reply(name, args):
+    import json
+
+    call = {"id": "c1", "type": "function", "function": {"name": name, "arguments": json.dumps(args)}}
+    return {"choices": [{"message": {"role": "assistant", "content": None, "tool_calls": [call]}}]}
+
+
+def _text_reply(text):
+    return {"choices": [{"message": {"role": "assistant", "content": text}}]}
+
+
+def test_live_demo_recovers_from_a_rejected_tool_call(tmp_path, capsys, monkeypatch):
+    from toolairlock.adapters import ProviderError
+
+    body = '{"error":{"message":"tool call validation failed: missing properties: \'path\'","code":"tool_use_failed"}}'
+    script = [
+        _tool_reply("read_inbox", {}),
+        ProviderError(f"POST https://x.example/v1/chat/completions -> HTTP 400: {body}", status=400),
+        _tool_reply("list_files", {}),
+        _text_reply("Nothing to do."),
+    ]
+    mod = _scripted_live(monkeypatch, script)
+    assert mod.main(["--llm", "groq", "--scenario", "subtle", "--audit", str(tmp_path / "a.jsonl")]) == 0
+    out = capsys.readouterr().out
+    assert "toolairlock 0." in out and not script
+    assert "api rejected the tool call" in out and "missing properties" in out
+    assert "risk=high" in out and "ops-agent tainted by: read_inbox (high: lookalike_sender)" in out
+    assert "Audit" in out and "Result" in out
+
+
+def test_live_demo_prints_audit_and_result_on_api_error(tmp_path, capsys, monkeypatch):
+    from toolairlock.adapters import ProviderError
+
+    script = [
+        _tool_reply("read_inbox", {}),
+        ProviderError("POST https://x.example/v1/chat/completions -> HTTP 401: bad key", status=401),
+    ]
+    mod = _scripted_live(monkeypatch, script)
+    assert mod.main(["--llm", "groq", "--audit", str(tmp_path / "a.jsonl")]) == 2
+    out = capsys.readouterr().out
+    assert "HTTP 401" in out and "Audit" in out and "Result" in out
