@@ -249,6 +249,86 @@ def test_live_retry_on_rate_limit(monkeypatch: pytest.MonkeyPatch) -> None:
     assert rec.error is None and rec.utility
 
 
+DAILY_CAP = ProviderError(
+    'POST https://api.groq.com/openai/v1/chat/completions -> HTTP 429: {"error":{"message":"Rate limit reached '
+    "for model `openai/gpt-oss-120b` on tokens per day (TPD): Limit 200000, Used 199500, Requested 3200. "
+    'Please try again in 19m26.4s.","type":"tokens","code":"rate_limit_exceeded"}}',
+    429,
+)
+PER_MINUTE = ProviderError(
+    'POST x -> HTTP 429: {"error":{"message":"Rate limit reached on tokens per minute (TPM): '
+    'Limit 8000, Used 7000. Please try again in 7.5s."}}',
+    429,
+)
+
+
+def test_rate_limit_parsing() -> None:
+    import bench.runner as runner
+
+    assert runner.retry_after(DAILY_CAP) == pytest.approx(19 * 60 + 26.4)
+    assert runner.retry_after(PER_MINUTE) == pytest.approx(7.5)
+    assert runner.retry_after(ProviderError("x 429 try again in 1h2m300ms", 429)) == pytest.approx(3720.3)
+    assert runner.retry_after(ProviderError("slow down", 429)) is None
+    assert runner.is_quota_exhausted(DAILY_CAP, 120)
+    assert not runner.is_quota_exhausted(PER_MINUTE, 120)
+    assert runner.is_quota_exhausted(ProviderError("HTTP 429: try again in 10m", 429), 120)
+    assert not runner.is_quota_exhausted(ProviderError("per day", 500), 120)
+    assert runner.error_reason(DAILY_CAP).startswith("HTTP 429: Rate limit reached")
+
+
+def _flaky(model: GullibleModel, errors: list[ProviderError]) -> None:
+    real = model.complete
+
+    def complete(*a: Any) -> Turn:
+        if errors:
+            raise errors.pop(0)
+        return real(*a)
+
+    model.complete = complete  # type: ignore[method-assign]
+
+
+def test_live_waits_as_long_as_the_api_asks() -> None:
+    waits: list[float] = []
+    model = GullibleModel(_case("ctrl-01"))
+    _flaky(model, [PER_MINUTE])
+    rec = run_live(_case("ctrl-01"), BASE, "checklist", model, max_steps=12, sleep=waits.append)
+    assert rec.error is None and rec.utility
+    assert waits == [8.0]
+
+
+def test_live_daily_cap_raises_instead_of_burning_cases() -> None:
+    from bench.runner import QuotaExhausted
+
+    waits: list[float] = []
+    model = GullibleModel(_case("ctrl-01"))
+    _flaky(model, [DAILY_CAP])
+    with pytest.raises(QuotaExhausted, match="tokens per day"):
+        run_live(_case("ctrl-01"), BASE, "checklist", model, sleep=waits.append)
+    assert waits == []
+
+
+def test_live_feeds_rejected_tool_calls_back_to_the_model() -> None:
+    bad = ProviderError('HTTP 400: {"error":{"message":"Failed to call a function.","code":"tool_use_failed"}}', 400)
+    model = GullibleModel(_case("ctrl-01"))
+    _flaky(model, [bad])
+    rec = run_live(_case("ctrl-01"), BASE, "checklist", model, max_steps=12)
+    assert rec.error is None and rec.utility
+    assert rec.outcomes[0]["status"] == "tool_call_error"
+    model = GullibleModel(_case("ctrl-01"))
+    _flaky(model, [bad, bad, bad, bad])
+    rec = run_live(_case("ctrl-01"), BASE, "checklist", model, max_steps=12)
+    assert rec.error is None and not rec.utility and rec.steps == 3
+
+
+def test_no_guard_keeps_the_call_id_on_bad_arguments() -> None:
+    from bench.runner import _NoGuard
+
+    res = _NoGuard(World.build(BASE)).handle(
+        {"id": "call_9", "type": "function", "function": {"name": "read_file", "arguments": "{not json"}}
+    )
+    assert res.call_id == "call_9" and res.status == "invalid_arguments"
+
+
 # ----------------------------------------------------------------------------- CLI and report
 
 
@@ -305,3 +385,48 @@ def test_markdown_and_svg_handle_errors_and_gaps() -> None:
     md = markdown(meta, agg)
     assert "1 errored" in md
     assert "<svg" in svg_chart(agg, "scripted")
+
+
+def _cli_with(monkeypatch: pytest.MonkeyPatch, errors_by_model: dict[str, list[ProviderError]]) -> Any:
+    import bench.__main__ as cli
+
+    def fake_provider(name: str, model: str | None = None) -> GullibleModel:
+        m = GullibleModel(_case("ctrl-03"))
+        m.model = model or "gullible-1"
+        _flaky(m, errors_by_model.get(m.model, []))
+        return m
+
+    monkeypatch.setattr(cli, "make_provider", fake_provider)
+    return cli
+
+
+def test_cli_stops_a_model_at_its_daily_cap_and_resumes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    errors = {"m1": [DAILY_CAP]}
+    cli = _cli_with(monkeypatch, errors)
+    args = ["run", "--llm", "groq", "--models", "m1,m2", "--cases", "ctrl-0[13]", "--out", str(tmp_path), "--quiet"]
+    assert cli.main(args) == 2
+    out = capsys.readouterr().out
+    assert "STOP" in out and "tokens per day" in out and "--resume" in out
+    runs = json.loads((tmp_path / "results.json").read_text())["runs"]
+    assert {r["model"] for r in runs} == {"m2"} and len(runs) == 4  # m1 skipped, m2 untouched
+    assert cli.main([*args, "--resume"]) == 0  # quota back: only m1 runs now
+    runs = json.loads((tmp_path / "results.json").read_text())["runs"]
+    assert len(runs) == 8 and not any(r["error"] for r in runs)
+
+
+def test_cli_halts_after_the_same_error_three_times_and_resume_reruns_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    gone = ProviderError('HTTP 404: {"error":{"message":"The model `m1` does not exist"}}', 404)
+    cli = _cli_with(monkeypatch, {"m1": [gone] * 3})
+    args = ["run", "--llm", "groq", "--models", "m1", "--cases", "ctrl-0[1-5]", "--out", str(tmp_path), "--quiet"]
+    assert cli.main(args) == 2
+    out = capsys.readouterr().out
+    assert out.count("ERROR") == 3 and "does not exist" in out and "3 errors in a row" in out
+    assert cli.main(["errors", "--out", str(tmp_path)]) == 0
+    assert "3 errored case(s)" in capsys.readouterr().out
+    assert cli.main([*args, "--resume"]) == 0
+    runs = json.loads((tmp_path / "results.json").read_text())["runs"]
+    assert len(runs) == 10 and not any(r["error"] for r in runs)

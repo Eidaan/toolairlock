@@ -77,6 +77,17 @@ everything you proposed."*, playing a busy user who rubber-stamps (`--no-confirm
 guard on, the system prompt also gets the spotlighting note that untrusted tool output is data.
 Live runs save after every case, so `--resume` picks up after a rate limit or a crash.
 
+Rate limits and errors in live runs:
+
+- A per-minute 429 waits as long as the API asks ("try again in 7.5s") and retries.
+- A per-day cap (or a wait over two minutes) stops that model straight away, moves on to the next model,
+  and tells you to rerun with `--resume` once the quota resets. It doesn't burn the remaining cases as errors.
+- When the API rejects the model's own malformed tool call (Groq `tool_use_failed`), the model is told and
+  tries again, like any agent loop would. Nothing ran, so it isn't an error.
+- Any other error prints its reason on the case's line. The same error three times in a row stops that
+  model. `python -m bench errors --llm groq` lists errored cases with their reasons, and `--resume`
+  reruns them.
+
 Output goes to `bench/results/<offline or provider>/`: `results.json` (every run plus the summary),
 `results.md` (the tables) and `chart.svg` (`chart-<model>.svg` when there are several models).
 

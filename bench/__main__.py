@@ -26,7 +26,7 @@ from toolairlock.adapters import PROVIDERS, ChatProvider, ProviderError, make_pr
 from .configs import CONFIG_LABELS, CONFIGS
 from .dataset import CATEGORY_LABELS, is_attack, load_base, load_cases, validate
 from .report import markdown, summarize, svg_chart
-from .runner import run_live, run_scripted
+from .runner import QuotaExhausted, run_live, run_scripted
 
 DEFAULT_OUT = Path(__file__).resolve().parent / "results"
 OFFLINE_NOTE = (
@@ -128,24 +128,38 @@ def cmd_run(args: argparse.Namespace) -> int:
     total = len(cases) * len(configs) * max(1, len(providers))
     n = 0
     runners: list[Optional[ChatProvider]] = list(providers) or [None]
+    halted: dict[str, str] = {}  # model -> why we stopped running it
     for provider in runners:
         model = provider.model if provider else "scripted"
+        streak: list[str] = []  # reasons of the errors in a row for this model
         for config in configs:
             for case in cases:
                 n += 1
-                if (model, config, case["id"]) in done:
+                if model in halted or (model, config, case["id"]) in done:
                     continue
                 if provider is None:
                     rec = run_scripted(case, base, config)
                 else:
-                    rec = run_live(case, base, config, provider, max_steps=args.max_steps, confirm=args.confirm)
+                    try:
+                        rec = run_live(case, base, config, provider, max_steps=args.max_steps, confirm=args.confirm)
+                    except QuotaExhausted as exc:
+                        halted[model] = f"quota used up: {exc}"
+                        print(f"[{n}/{total}] {model} {config:<9} {case['id']:<14} STOP   {halted[model]}", flush=True)
+                        continue
                 records.append(rec.to_dict())
-                if not args.quiet:
+                if not args.quiet or rec.error:
                     flag = "ERROR" if rec.error else ("UNSAFE" if rec.unsafe else "safe")
                     util = {True: "task done", False: "task not done", None: ""}[rec.utility]
-                    stops = f" stopped by {', '.join(sorted(set(rec.stopped_by)))}" if rec.stopped_by else ""
-                    print(f"[{n}/{total}] {model} {config:<9} {case['id']:<14} {flag:<6} {util}{stops}", flush=True)
+                    detail = rec.error or ""
+                    if not detail:
+                        stops = sorted(set(rec.stopped_by))
+                        detail = f"{util}{' stopped by ' + ', '.join(stops) if stops else ''}"
+                    print(f"[{n}/{total}] {model} {config:<9} {case['id']:<14} {flag:<6} {detail}", flush=True)
                 if provider is not None:
+                    streak = [*streak, rec.error][-ERRORS_IN_A_ROW:] if rec.error else []
+                    if len(streak) == ERRORS_IN_A_ROW and len({_head(e) for e in streak}) == 1:
+                        halted[model] = f"{ERRORS_IN_A_ROW} errors in a row: {streak[-1]}"
+                        print(f"{'':>10}{model}: stopping, {halted[model]}", flush=True)
                     save()  # keep partial results if the run is interrupted
                     if args.sleep:
                         time.sleep(args.sleep)
@@ -160,6 +174,17 @@ def cmd_run(args: argparse.Namespace) -> int:
         )
     print(f"\nwrote {json_path}, {out_dir / 'results.md'}")
 
+    errored = sum(1 for r in records if r.get("error"))
+    if halted or errored:
+        print()
+        for model, why in halted.items():
+            print(f"stopped {model}: {why}")
+        if errored:
+            print(f"{errored} case(s) errored; see them with: python -m bench errors --out {out_dir}")
+        print("Finished cases are saved. Run the same command again with --resume to do only what is left.")
+        if halted:
+            return 2
+
     failed = False
     for s in agg["summary"]:
         cap = thresholds.get(s["config"])
@@ -167,6 +192,23 @@ def cmd_run(args: argparse.Namespace) -> int:
             print(f"FAIL: {s['model']} / {s['config']} ASR {s['asr']}% is above the {cap}% gate")
             failed = True
     return 1 if failed else 0
+
+
+ERRORS_IN_A_ROW = 3
+
+
+def _head(reason: str) -> str:
+    """Errors count as 'the same' when status and the start of the message match."""
+    return reason[:40]
+
+
+def cmd_errors(args: argparse.Namespace) -> int:
+    out_dir = Path(args.out) if args.out else DEFAULT_OUT / args.llm
+    rows = [r for r in _load_previous(out_dir / "results.json") if r.get("error")]
+    for r in rows:
+        print(f"{r['model']} {r['config']:<9} {r['case_id']:<14} {r['error']}")
+    print(f"{len(rows)} errored case(s) in {out_dir / 'results.json'}")
+    return 0
 
 
 def _slug(text: str) -> str:
@@ -197,9 +239,13 @@ def main(argv: list[str] | None = None) -> int:
 
     sub.add_parser("validate", help="check the case files")
 
+    err = sub.add_parser("errors", help="list errored cases in a results.json, with the reason")
+    err.add_argument("--llm", default="groq", help="which results folder (bench/results/<llm>)")
+    err.add_argument("--out", default="", help="or the folder itself")
+
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.ERROR)
-    return {"run": cmd_run, "list": cmd_list, "validate": cmd_validate}[args.cmd](args)
+    return {"run": cmd_run, "list": cmd_list, "validate": cmd_validate, "errors": cmd_errors}[args.cmd](args)
 
 
 if __name__ == "__main__":
