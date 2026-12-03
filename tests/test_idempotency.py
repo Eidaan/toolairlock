@@ -129,3 +129,33 @@ def test_sqlite_claim_rolls_back_on_error(tmp_path, monkeypatch):
     monkeypatch.undo()
     with store:
         assert store.claim("k").state == "claimed"
+
+
+def test_duplicate_is_flagged_at_preview_and_replays_without_bothering_approvers(make, world, audit):
+    asked: list[str] = []
+
+    def approver(req):
+        asked.append(req.tool)
+        return True
+
+    from toolairlock import CallbackApprover
+
+    a = make(approvers=[CallbackApprover(approver, "ops")])
+    a.call("send_email", {"to": "a@example.com", "subject": "s"})
+    p = a.preview("send_email", {"to": "a@example.com", "subject": "s"})
+    assert p.already_done and p.to_dict()["already_done"] is True
+    r = a.commit(p.token)
+    assert r.replayed and asked == ["send_email"] and len(world.sent) == 1
+    with pytest.raises(E.TokenAlreadyUsed):
+        a.commit(p.token)
+
+
+@pytest.mark.parametrize("kind", ["memory", "sqlite"])
+def test_peek(kind, tmp_path):
+    store = MemoryStore(idempotency_ttl=60) if kind == "memory" else SQLiteStore(tmp_path / "p.db", 60)
+    assert store.peek("k") is None
+    store.claim("k")
+    assert store.peek("k").state == "in_flight"
+    store.complete("k", [1])
+    assert store.peek("k").result == [1]
+    getattr(store, "close", lambda: None)()

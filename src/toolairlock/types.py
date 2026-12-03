@@ -144,6 +144,8 @@ class Preview:
     expires_at: float
     approval: ApprovalMode
     idempotency_key: str
+    already_done: bool = False
+    """True when an identical call already completed; committing returns the stored result."""
 
     @property
     def expires_in(self) -> float:
@@ -157,6 +159,7 @@ class Preview:
             "summary": self.summary,
             "expires_in_seconds": round(self.expires_in, 1),
             "approval": self.approval.value,
+            **({"already_done": True} if self.already_done else {}),
         }
 
 

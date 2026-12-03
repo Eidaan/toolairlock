@@ -57,6 +57,10 @@ class Store(Protocol):
         """Atomically claim an idempotency key before executing."""
         ...
 
+    def peek(self, key: str) -> Optional[Claim]:
+        """Read an idempotency record without claiming it."""
+        ...
+
     def complete(self, key: str, result: Any) -> None: ...
     def release(self, key: str) -> None:
         """Forget a failed attempt so it can be retried."""
@@ -105,6 +109,13 @@ class MemoryStore:
                 return Claim("done", result) if state == "done" else Claim("in_flight")
             self._keys[key] = ("in_flight", None, time.time())
             return Claim("claimed")
+
+    def peek(self, key: str) -> Optional[Claim]:
+        with self._lock:
+            existing = self._keys.get(key)
+            if not existing or self._expired(existing[2]):
+                return None
+            return Claim("done", existing[1]) if existing[0] == "done" else Claim("in_flight")
 
     def complete(self, key: str, result: Any) -> None:
         with self._lock:
@@ -196,6 +207,14 @@ class SQLiteStore:
         except Exception:
             conn.execute("ROLLBACK")
             raise
+
+    def peek(self, key: str) -> Optional[Claim]:
+        row = self._conn().execute("SELECT state, result, at FROM idem WHERE key = ?", (key,)).fetchone()
+        if row is None or (self.idempotency_ttl is not None and time.time() - row[2] > self.idempotency_ttl):
+            return None
+        if row[0] == "done":
+            return Claim("done", json.loads(row[1]) if row[1] is not None else None)
+        return Claim("in_flight")
 
     def complete(self, key: str, result: Any) -> None:
         self._conn().execute(

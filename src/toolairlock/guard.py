@@ -334,27 +334,16 @@ class Airlock:
         )
         return CallResult(spec.name, value)
 
-    def _fence(self, spec: ToolSpec, value: Any, actor: str) -> tuple[Any, Optional[dict[str, Any]]]:
-        worst = Risk.NONE
-
-        def fence(v: Any, depth: int = 0) -> Any:
-            nonlocal worst
-            if isinstance(v, str):
-                sp = spotlight(v, source=spec.name)
-                if sp.report.risk.rank > worst.rank:
-                    worst = sp.report.risk
-                return sp.text
-            if depth < 10 and isinstance(v, dict):
-                return {k: fence(x, depth + 1) for k, x in v.items()}
-            if depth < 10 and isinstance(v, list):
-                return [fence(x, depth + 1) for x in v]
-            return v
-
-        fenced = fence(value)
+    def _fence(self, spec: ToolSpec, value: Any, actor: str) -> tuple[str, Optional[dict[str, Any]]]:
+        """Return the whole result as one fenced string and taint the actor if it looks hostile."""
+        text = value if isinstance(value, str) else json.dumps(value, default=str, ensure_ascii=False)
+        sp = spotlight(text, source=spec.name)
+        worst = sp.report.risk
+        fenced = sp.text
         if worst is not Risk.NONE:
             self._taint(actor, spec.name)
             log.warning("untrusted output from %s flagged %s; actor %s is now tainted", spec.name, worst.value, actor)
-            return fenced, {"risk": worst.value, "tainted_actor": actor}
+            return fenced, {"risk": worst.value, "findings": sp.report.kinds(), "tainted_actor": actor}
         return fenced, None
 
     # ------------------------------------------------------------------ preview / approve / commit
@@ -394,6 +383,8 @@ class Airlock:
             summary=summary,
         )
         self.store.put_preview(call)
+        prior = None if spec.idempotent else self.store.peek(key)
+        already_done = prior is not None and prior.state == "done"
         self._audit(
             "preview",
             tool=name,
@@ -405,8 +396,9 @@ class Airlock:
             args=self.redactor.redact(bound),
             summary=self.redactor.redact(summary),
             injection=report.to_dict() if report.flagged else None,
+            already_done=already_done or None,
         )
-        return Preview(token, name, spec.effect, summary, call.expires_at, approval, key)
+        return Preview(token, name, spec.effect, summary, call.expires_at, approval, key, already_done)
 
     def _load(self, token: str) -> tuple[PendingCall, ToolSpec]:
         call = self.store.get_preview(token)
@@ -512,6 +504,13 @@ class Airlock:
         approval = self.policy.approval_for(spec, tainted=self.is_tainted(call.actor))
         if approval is ApprovalMode.DENY:
             raise E.PolicyDenied(f"{spec.name} is not allowed by policy", tool=spec.name)
+        key = call.idempotency_key
+        if not spec.idempotent:
+            done = self.store.peek(key)
+            if done is not None and done.state == "done" and self.store.consume_preview(token):
+                # Already executed: hand back the stored result. Nothing new happens, so no approval is needed.
+                self._audit("replay", tool=spec.name, actor=call.actor, token=token_ref(token), key=key)
+                return CallResult(spec.name, done.result, replayed=True, idempotency_key=key)
         approvers = self._collect_approvals(call, spec, approval)
         if mode is Mode.DRY_RUN:
             self._audit("blocked", tool=spec.name, actor=call.actor, token=token_ref(token), code=E.DryRunBlocked.code)
@@ -523,7 +522,6 @@ class Airlock:
         if not self.store.consume_preview(token):
             raise E.TokenAlreadyUsed("this preview token was already used", tool=spec.name)
 
-        key = call.idempotency_key
         if not spec.idempotent:
             claim = self.store.claim(key)
             if claim.state == "done":
