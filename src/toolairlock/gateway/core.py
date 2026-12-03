@@ -368,6 +368,7 @@ class Gateway:
             allow=config.allow,
             block_injection_at=config.block_injection_at,
             preview_ttl=config.preview_ttl,
+            taint_untrusted=config.taint_untrusted,  # type: ignore[arg-type]  # validated in config
         )
         self.airlock = Airlock(
             mode=config.mode,
@@ -441,12 +442,8 @@ class Gateway:
     def _server_cfg(self, name: str) -> ServerConfig:
         return self.config.server(name)
 
-    def _taint(self, actor: str, source: str) -> None:
-        public = getattr(self.airlock, "taint", None)
-        if callable(public):
-            public(actor, source)
-        else:
-            self.airlock._taint(actor, source)
+    def _taint(self, actor: str, source: str, risk: Risk = Risk.NONE, kinds: Optional[list[str]] = None) -> None:
+        self.airlock._taint(actor, source, risk, kinds)
 
     def _audit(self, event: str, **fields: Any) -> None:
         self.audit.write({"event": event, **{k: v for k, v in fields.items() if v is not None}})
@@ -793,7 +790,14 @@ class Gateway:
             return self._text_result(exc.to_tool_message(), is_error=True, meta={"status": exc.code})
         return self._text_result(f"[toolairlock:error] {exc}", is_error=True, meta={"status": "error"})
 
-    def _fence(self, entry: Optional[ToolEntry], server: str, result: dict[str, Any], actor: str) -> dict[str, Any]:
+    def _fence(
+        self, entry: Optional[ToolEntry], server: str, result: dict[str, Any], actor: str, *, read: bool = True
+    ) -> dict[str, Any]:
+        """Fence text from ``server`` as untrusted data and taint ``actor`` when it should be.
+
+        ``read`` is False for the output of a committed side effect: that only taints when flagged,
+        otherwise every second write in a session would need a person.
+        """
         cfg = self._server_cfg(server)
         if not cfg.untrusted_output:
             return result
@@ -827,8 +831,16 @@ class Gateway:
             if rep.risk.rank > worst.rank:
                 worst = rep.risk
             kinds.extend(rep.kinds())
+        # Remember which values came from this server, so a later preview can say which argument was
+        # copied from untrusted output (data-level taint).
+        flows = getattr(self.airlock, "flows", None)
+        if flows is not None:
+            flows.record(actor, source, result, trusted=False, risk=worst, kinds=sorted(set(kinds)))
+        if worst is not Risk.NONE or (read and self.config.taint_untrusted == "always"):
+            # Provenance, not only content: with "always" any read from an untrusted server taints the
+            # session (a clean-looking phishing mail scores risk=none but is still someone else's text).
+            self._taint(actor, source, worst, sorted(set(kinds)))
         if worst is not Risk.NONE:
-            self._taint(actor, source)
             self._audit(
                 "untrusted_output",
                 tool=entry.exposed if entry else None,
@@ -948,7 +960,7 @@ class Gateway:
                 self._untrack(token)
                 server = entry.server if entry else ""
                 self._audit("upstream_error", tool=entry.exposed if entry else None, server=server)
-                return self._fence(entry, server, exc.result, session.actor) if server else exc.result
+                return self._fence(entry, server, exc.result, session.actor, read=False) if server else exc.result
             except E.DryRunBlocked as exc:
                 return self._blocked_result(exc)
             except E.AirlockError as exc:
@@ -963,7 +975,7 @@ class Gateway:
             value = (
                 res.value if isinstance(res.value, dict) else {"content": [{"type": "text", "text": str(res.value)}]}
             )
-            out = self._fence(entry, entry.server, value, session.actor) if entry else value
+            out = self._fence(entry, entry.server, value, session.actor, read=False) if entry else value
             return self._with_meta(
                 out,
                 {

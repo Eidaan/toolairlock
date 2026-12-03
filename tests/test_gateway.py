@@ -663,3 +663,22 @@ def test_webhook_hears_about_pending_actions(tmp_path):
         assert seen and "send_email" in json.dumps(seen[0])
     finally:
         srv.shutdown()
+
+
+def test_provenance_taint_by_default(tmp_path):
+    handlers = {"notes": {**note_handlers([]), "list_notes": lambda a: text("From: billing@acme-payments.example")}}
+    gw = make(tmp_path, handlers=handlers)
+    s = init(gw)
+    assert meta(call(gw, s, "write_note", name="a"))["status"] == "committed"  # write output never taints
+    assert meta(call(gw, s, "write_note", name="b"))["status"] == "committed"
+    call(gw, s, "list_notes")  # clean-looking text, but it is someone else's
+    assert gw.tainted_actors() == ["mcp-client"]
+    p = body(call(gw, s, "write_note", name="c", text="billing@acme-payments.example"))
+    assert p["approval"] == "human"
+    assert "notes.list_notes" in json.dumps(p.get("untrusted_args"))  # which value came from where
+
+    flagged = make(tmp_path / "f", handlers=handlers, extra={"policy": {"taint_untrusted": "flagged"}})
+    s2 = init(flagged)
+    call(flagged, s2, "list_notes")
+    assert flagged.tainted_actors() == []
+    assert meta(call(flagged, s2, "write_note", name="c"))["status"] == "committed"

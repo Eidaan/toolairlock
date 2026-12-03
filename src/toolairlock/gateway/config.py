@@ -105,6 +105,7 @@ class GatewayConfig:
     allow: Optional[tuple[str, ...]] = None
     two_person: tuple[str, ...] = ()
     block_injection_at: Risk = Risk.HIGH
+    taint_untrusted: str = "always"
     flow: str = "auto"
     """``auto``: approve inside the client (MCP elicitation) when it supports it, else two-step.
     ``two_step``: always return a preview + token; the model calls ``airlock_commit``.
@@ -221,7 +222,7 @@ _GATEWAY_KEYS = {
     "http_token",
     "elicitation_timeout_seconds",
 }
-_POLICY_KEYS = {"default_effect", "deny", "allow", "two_person", "block_injection_at"}
+_POLICY_KEYS = {"default_effect", "deny", "allow", "two_person", "block_injection_at", "taint_untrusted"}
 _TOP_KEYS = {"gateway", "policy", "servers", "rules", "limits", "webhooks"}
 
 
@@ -328,6 +329,7 @@ def config_from_dict(data: dict[str, Any], *, base_dir: Union[str, Path, None] =
         allow=_strs(allow, "[policy].allow") if allow is not None else None,
         two_person=_strs(pol.get("two_person"), "[policy].two_person"),
         block_injection_at=_enum(Risk, pol.get("block_injection_at", "high"), "[policy].block_injection_at"),
+        taint_untrusted=str(pol.get("taint_untrusted", "always")),
         flow=flow,
         actor=str(gw.get("actor", "mcp-client")),
         audit=str(gw["audit"]) if gw.get("audit") else None,
@@ -354,6 +356,8 @@ def config_from_dict(data: dict[str, Any], *, base_dir: Union[str, Path, None] =
     )
     if cfg.console_host not in ("127.0.0.1", "localhost", "::1"):
         raise ConfigError("[gateway].console_host must be a loopback address; the console can approve actions")
+    if cfg.taint_untrusted not in ("always", "flagged"):
+        raise ConfigError("[policy].taint_untrusted must be 'always' or 'flagged'")
     for hook in cfg.webhooks:
         if not isinstance(hook, dict) or not hook.get("url"):
             raise ConfigError("each [[webhooks]] entry needs a url")

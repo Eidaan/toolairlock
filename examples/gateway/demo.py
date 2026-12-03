@@ -137,7 +137,10 @@ def write_config(workdir: Path, notes: Path, *, rug_pull: bool = False) -> None:
             "state": "state.db",
             "lockfile": "airlock.lock.json",
         },
-        "policy": {"default_effect": "external"},
+        # The default, taint_untrusted = "always", taints the session on *any* read from an untrusted
+        # server, so every later write needs a person. "flagged" taints only on suspicious content,
+        # which keeps each scene below about one thing (scene 8 shows the taint).
+        "policy": {"default_effect": "external", "taint_untrusted": "flagged"},
         "servers": [
             {
                 "name": "notes",

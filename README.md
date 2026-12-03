@@ -393,6 +393,7 @@ console_port = 8765
 default_effect = "external"     # anything no rule covers needs a person
 deny = ["*__delete_repository"] # hidden from the model and refused
 two_person = ["*__merge_*"]     # two different people must approve
+taint_untrusted = "always"      # any untrusted read makes later writes need a person ("flagged": only on findings)
 
 [[servers]]
 name = "files"
@@ -427,8 +428,10 @@ any other server can only make a tool *stricter* (say, `destructiveHint`). Every
 
 ### What the model sees
 
-- **Reads** run straight through. Their output is fenced as untrusted data, and a high-risk injection
-  in it taints the session, so the next write needs a person.
+- **Reads** run straight through. Their output is fenced as untrusted data and taints the session, so
+  the next write needs a person; previews say which argument was copied from which server's output.
+  Set `[policy] taint_untrusted = "flagged"` to taint only when the scanner flags the content, or mark
+  a server you control `untrusted_output = false`.
 - **Writes** run in one step but are deduped, budgeted and audited.
 - **Destructive and external** calls return a preview and a token. Nothing happens until
   `airlock_commit` is called with that token *and* a person has approved it.
