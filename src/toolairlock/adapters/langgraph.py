@@ -30,6 +30,15 @@ def _default_interrupt() -> Callable[[Any], Any]:
     return interrupt
 
 
+def _interrupt_types() -> tuple[type[BaseException], ...]:
+    """LangGraph pauses a graph by raising; those exceptions must reach the runtime."""
+    try:
+        from langgraph.errors import GraphBubbleUp
+    except ImportError:
+        return ()
+    return (GraphBubbleUp,)
+
+
 def interrupt_approver(name: str = "human", interrupt_fn: Optional[Callable[[Any], Any]] = None):
     """An approver that pauses the graph and waits for a human to resume it."""
 
@@ -62,7 +71,7 @@ def guarded_tool_node(airlock: Airlock, *, actor: str = "agent", messages_key: s
 
     Returns ``{"messages": [ToolMessage, ...]}``. Requires ``langchain-core``.
     """
-    dispatcher = ToolDispatcher(airlock, actor=actor, auto_commit=True)
+    dispatcher = ToolDispatcher(airlock, actor=actor, auto_commit=True, passthrough=_interrupt_types())
 
     def _to_message(result: ToolResult) -> Any:
         try:

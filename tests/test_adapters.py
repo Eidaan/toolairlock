@@ -11,7 +11,7 @@ import pytest
 from toolairlock import ApprovalDecision, AutoApprove, Effect
 from toolairlock.adapters import COMMIT_TOOL, ToolDispatcher, parse_tool_call, tool_definitions
 from toolairlock.adapters.langgraph import guarded_tool_node, interrupt_approver
-from toolairlock.adapters.mcp import AirlockToolError, mcp_annotations, register_fastmcp
+from toolairlock.adapters.mcp import AirlockToolError, mcp_annotations, register_mcp
 
 
 def test_tool_definitions_in_three_formats(airlock):
@@ -169,10 +169,10 @@ def test_mcp_registration_with_fake_server(make, world):
         return text
 
     server = FakeServer()
-    names = register_fastmcp(a, server)
+    names = register_mcp(a, server)
     assert COMMIT_TOOL in names and "notify" in names
     fn, _desc, ann = server.tools["delete_file"]
-    ann = ann if isinstance(ann, dict) else ann.model_dump()
+    ann = ann if isinstance(ann, dict) else ann.model_dump(by_alias=True)
     assert ann["destructiveHint"] is True and ann["readOnlyHint"] is False
     assert "path" in str(fn.__signature__)
     preview = json.loads(fn(path="a.txt"))

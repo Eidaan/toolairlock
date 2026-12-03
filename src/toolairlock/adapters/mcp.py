@@ -1,7 +1,8 @@
 """Expose airlock-guarded tools on an MCP server.
 
-Works with the official SDK's ``FastMCP`` (``pip install 'toolairlock[mcp]'``) or anything
-with a compatible ``add_tool(fn, name=..., description=..., annotations=...)`` method.
+Works with the official Python SDK's server class (``MCPServer`` in mcp 2.x, ``FastMCP`` in
+mcp 1.x; ``pip install 'toolairlock[mcp]'``) or anything with a compatible
+``add_tool(fn, name=..., description=..., annotations=...)`` method.
 
 Every tool gets honest MCP annotations (``readOnlyHint``, ``destructiveHint``,
 ``idempotentHint``, ``openWorldHint``) so clients can show the right warnings, and
@@ -41,7 +42,7 @@ def _annotations_obj(data: dict[str, Any]) -> Any:
     return ToolAnnotations(**data)
 
 
-def register_fastmcp(airlock: Airlock, server: Any, *, actor: str = "mcp-client", two_step: bool = True) -> list[str]:
+def register_mcp(airlock: Airlock, server: Any, *, actor: str = "mcp-client", two_step: bool = True) -> list[str]:
     """Register every airlock tool on ``server``. Returns the registered names."""
     dispatcher = ToolDispatcher(airlock, actor=actor, auto_commit=not two_step)
     names: list[str] = []
@@ -105,3 +106,6 @@ def register_fastmcp(airlock: Airlock, server: Any, *, actor: str = "mcp-client"
         )
         names.append(COMMIT_TOOL)
     return names
+
+
+register_fastmcp = register_mcp  # name kept for mcp 1.x users

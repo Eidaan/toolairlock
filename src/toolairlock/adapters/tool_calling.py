@@ -133,12 +133,22 @@ class ToolDispatcher:
 
     ``auto_commit=True`` previews and commits in one step (approvers still run); use it
     when approval happens inside your loop (CLI, LangGraph interrupt) rather than via the model.
+    Exceptions in ``passthrough`` (for example a framework's pause/interrupt signal) are
+    re-raised instead of being turned into an error result.
     """
 
-    def __init__(self, airlock: Airlock, *, actor: str = "agent", auto_commit: bool = False):
+    def __init__(
+        self,
+        airlock: Airlock,
+        *,
+        actor: str = "agent",
+        auto_commit: bool = False,
+        passthrough: tuple[type[BaseException], ...] = (),
+    ):
         self.airlock = airlock
         self.actor = actor
         self.auto_commit = auto_commit
+        self.passthrough = passthrough
 
     def _preview_result(self, call: ParsedCall, preview: Preview) -> ToolResult:
         body = {
@@ -185,6 +195,8 @@ class ToolDispatcher:
         except E.AirlockError as exc:
             return self._blocked(call, exc)
         except Exception as exc:
+            if isinstance(exc, self.passthrough):
+                raise
             return self._crash(call, exc)
 
     async def ahandle(self, tool_call: Any) -> ToolResult:
@@ -205,6 +217,8 @@ class ToolDispatcher:
         except E.AirlockError as exc:
             return self._blocked(call, exc)
         except Exception as exc:
+            if isinstance(exc, self.passthrough):
+                raise
             return self._crash(call, exc)
 
     def handle_all(self, tool_calls: list[Any]) -> list[ToolResult]:
