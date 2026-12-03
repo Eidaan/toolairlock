@@ -1,0 +1,56 @@
+# Example register: one entry per AI system. `toolairlock govern check` holds each entry
+# up against the code and against live gateway and tracing data.
+version: 1
+gateway:
+  kind: litellm
+  url: http://localhost:4000
+tracing:
+  kind: langfuse
+  url: http://localhost:3000
+policy:
+  approved_models:
+  - gpt-4o-mini-2024-07-18
+  - claude-haiku-4-5-20251001
+  require_pinned_versions: true
+  approval_max_age_days: 180
+  trace_coverage_min: 0.9
+  evidence_window_days: 7
+apps:
+- name: support-desk-legacy
+  owner: Eidaan
+  tier: B
+  description: The same support agent before governance (kept for the walkthrough).
+  use_cases:
+  - refund
+  data_classification: confidential
+  models:
+  - gpt-4o
+  repo: support_desk_before
+  gateway:
+    key_env: SUPPORT_DESK_LEGACY_LLM_KEY
+- name: support-desk
+  owner: Eidaan
+  tier: D
+  description: 'Resolves support tickets: looks up orders, refunds and emails customers.'
+  use_cases:
+  - triage
+  - refund
+  - reply
+  data_classification: confidential
+  models:
+  - gpt-4o-mini-2024-07-18
+  repo: support_desk_after
+  gateway:
+    key_env: SUPPORT_DESK_LLM_KEY
+  limits:
+    max_budget: 50.0
+    budget_duration: 30d
+    rpm: 60
+    tpm: 100000
+  tools:
+  - name: issue_refund
+    effect: external
+  - name: search_orders
+    effect: read
+  - name: send_email
+    effect: external

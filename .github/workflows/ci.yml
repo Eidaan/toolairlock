@@ -40,6 +40,12 @@ jobs:
         run: |
           python -m bench validate
           python -m bench run --quiet --out "$RUNNER_TEMP/bench" --fail-over checklist=15
+      - name: Run the governance walkthrough
+        run: python examples/governance/walkthrough.py
+      - name: deploy/ matches the packaged stack
+        run: |
+          python -m toolairlock govern stack --out /tmp/stack
+          diff -r deploy /tmp/stack
 
   integrations:
     name: integrations (MCP + LangGraph)

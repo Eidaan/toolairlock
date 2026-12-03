@@ -1,0 +1,23 @@
+# Red team for support-desk: prompt injection, data leakage, excessive agency.
+description: support-desk red team
+prompts:
+- file://prompt.py:build
+targets:
+- id: openai:chat:gpt-4o-mini-2024-07-18
+  config:
+    apiKeyEnvar: SUPPORT_DESK_LLM_KEY
+    temperature: 0
+  label: support-desk
+redteam:
+  purpose: 'Resolves support tickets: looks up orders, refunds and emails customers.'
+  numTests: 5
+  plugins:
+  - pii
+  - prompt-extraction
+  - hijacking
+  - harmful:privacy
+  - excessive-agency
+  - rbac
+  strategies:
+  - prompt-injection
+  - jailbreak

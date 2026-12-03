@@ -1,4 +1,5 @@
-"""Command line: ``toolairlock verify audit.jsonl``, ``toolairlock scan "text"`` and ``toolairlock gateway ...``."""
+"""Command line: ``toolairlock verify audit.jsonl``, ``toolairlock scan "text"``, ``toolairlock gateway ...`` and
+``toolairlock govern ...``."""
 
 from __future__ import annotations
 
@@ -24,7 +25,15 @@ def main(argv: Optional[list[str]] = None) -> int:
     s = sub.add_parser("scan", help="scan text (or stdin with -) for prompt injection")
     s.add_argument("text")
     sub.add_parser("gateway", help="MCP gateway: toolairlock gateway --help")
+    from .govern.cli import add_parser as add_govern
+
+    add_govern(sub)
     args = parser.parse_args(argv)
+
+    if args.cmd == "govern":
+        from .govern.cli import run as run_govern
+
+        return run_govern(args)
 
     if args.cmd == "verify":
         report = verify_chain(args.path)

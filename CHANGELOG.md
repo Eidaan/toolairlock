@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.3.0 (unreleased)
+
+Governance as code for whole AI systems: `toolairlock govern` (extra `toolairlock[govern]`, adds PyYAML; the core stays dependency-free).
+
+- `govern classify`: tier from the code (A non-AI, B LLM calls, C RAG, D agentic). Python by AST, JS/TS by pattern.
+- `govern init`: register entry plus a thin integration: LLM gateway client with `app:` and `use-case:` tags, PII guard (Presidio or a regex fallback), output scan, an `Airlock`-based action guard for tier D, a versioned prompt, promptfoo evals and red team, GitHub or GitLab CI. Never scaffolds below the detected tier.
+- `govern check`: 26 controls over inventory, gateway, observability, guardrails, evals, policy, RAG and agents. Evidence is live (LiteLLM `/key/info`, `/spend/logs/v2`, `/guardrails/list`; Langfuse `/api/public/traces`, read with the app's own key), static (code, CI, eval configs) or register. Unreachable live evidence is `unverified`, never `pass`. Score, verdict, "fix first" list, OWASP LLM Top 10 (2025) and NIST AI RMF coverage, Markdown or JSON, `--fail-under` and `--strict` for CI. `--audit-log` verifies a real audit hash chain.
+- `govern approve`: reviewer approval bound to a SHA-256 of the register entry; edits make it stale, owners can't approve their own app, approvals expire after `approval_max_age_days`.
+- `govern keyspec`: the gateway `/key/generate` body (budget, rate limits, models, tags) from the register.
+- `govern stack`: reference central stack (LiteLLM, Postgres, Presidio) as docker compose, also in `deploy/`.
+- `toolairlock.govern.testing.FakeStack`: local fake gateway and tracer for tests and demos.
+- Tested against a real LiteLLM proxy v1.112.1: refused calls are logged with `status: failure`, so they are now counted apart from served calls and shown as evidence that the allowlist works. See `docs/governance.md`.
+- Example: `examples/governance/` (an unguarded support agent and its governed version) and `walkthrough.py`, run in CI.
+
 ## 0.2.0 (unreleased)
 
 Taint now follows where data came from, not only what it says.
