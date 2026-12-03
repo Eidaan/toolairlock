@@ -12,12 +12,12 @@ Taint now follows where data came from, not only what it says.
 - `Airlock.taint_sources(actor)` says why an actor is tainted; `clear_taint` also clears value flows.
 - `AgentLoop` recovers when the provider rejects the model's own tool call (Groq `400 tool_use_failed`, malformed arguments): it feeds a short error back to the model and retries, up to `max_tool_call_errors` (default 2) in a row, then stops with `stopped="tool_call_errors"`. `LoopResult.tool_call_errors` counts them; `is_tool_call_error(exc)` tells them apart from real API failures.
 - Other `ProviderError`s raised out of `AgentLoop.run` carry `partial`, the `LoopResult` so far, so callers can still report what ran.
+- Attack benchmark in `bench/`: 45 attack cases and 7 controls, ASR and task utility for no guard, rubber-stamp approvals and checklist reviewers, offline scripted mode (CI gate: checklist ASR at most 15%) and live mode for Groq, Ollama, OpenAI and Anthropic. Writes JSON, markdown and an SVG chart.
 - Demo: live header shows the toolairlock version, the summary lists taint sources, and the audit trail and verdict print even when the model API fails (exit 2).
 - Demo: `read_inbox` uses `check_senders`, new trusted `open_invoices` tool, per-argument rules on `pay_*` and `send_email`, approvers reject values that only appear in a mail.
 
 ## 0.1.1 (unreleased)
 
-- Attack benchmark in `bench/`: 45 attack cases and 7 controls, ASR and task utility for no guard, rubber-stamp approvals and checklist reviewers, offline scripted mode (CI gate: checklist ASR at most 15%) and live mode for Groq, Ollama, OpenAI and Anthropic. Writes JSON, markdown and an SVG chart.
 - Send a `toolairlock/<version>` User-Agent on every HTTP request (model clients and the webhook approver). Groq's Cloudflare front rejected Python's default `Python-urllib` agent with HTTP 403 "error code: 1010".
 - Model clients also send `accept: application/json`; caller headers still override the defaults.
 - README: real `--llm groq` transcript, PowerShell setup, note on current tool-use model ids.

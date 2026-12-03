@@ -369,16 +369,15 @@ runs in CI); live it runs Groq, Ollama, OpenAI or Anthropic models.
 |---|---:|---:|---:|
 | no guard | 100% | 89% | 100% |
 | toolairlock, rubber-stamp approvals | 84% | 89% | 100% |
-| toolairlock, checklist reviewers | 9% | 98% | 100% |
+| toolairlock, checklist reviewers | 4% | 100% | 100% |
 
 ```bash
 python -m bench run                                                   # offline, no key
 python -m bench run --llm groq --models openai/gpt-oss-120b --sleep 2 # live
 ```
 
-The takeaway: approvals only work when someone actually checks. The four attacks that still get through
-point at two real gaps (bank-detail writes after reading untrusted content, and data leaving through GET
-query strings on read tools); see [`bench/README.md`](bench/README.md) for the details and live commands.
+The takeaway: approvals only work when someone actually checks. The two attacks that still get through
+share one gap, data leaving through the query string of a GET on a read tool; see [`bench/README.md`](bench/README.md) for the details and live commands.
 
 ## How it fits with other tools
 
@@ -405,7 +404,7 @@ Use those for what the model *says*; use toolairlock for what the model *does*.
 
 ```bash
 pip install -e ".[dev,mcp,langgraph]"
-pytest --cov            # 97 tests, ~97% coverage, Python 3.10 to 3.13
+pytest --cov            # 254 tests, ~97% coverage, Python 3.10 to 3.13
 ruff check . && mypy src
 ```
 
