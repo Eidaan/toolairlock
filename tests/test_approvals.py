@@ -142,6 +142,7 @@ def test_webhook_default_transport_posts(monkeypatch):
 
     def fake_urlopen(req, timeout):
         seen["url"], seen["body"], seen["timeout"] = req.full_url, req.data, timeout
+        seen["ua"], seen["key"] = req.get_header("User-agent"), req.get_header("X-key")
         return Resp()
 
     monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
@@ -149,6 +150,7 @@ def test_webhook_default_transport_posts(monkeypatch):
     req = ApprovalRequest("t", Effect.EXTERNAL, {}, None, "tok", "agent", 1)
     assert hook(req).approved is None
     assert seen["url"] == "https://hooks.example.com/a" and seen["timeout"] == 2
+    assert seen["ua"].startswith("toolairlock/") and seen["key"] == "k"
 
 
 def test_cli_approver(make, world):

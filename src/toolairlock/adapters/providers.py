@@ -28,6 +28,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, Optional, Protocol
 
+from .._version import USER_AGENT
 from ..errors import AirlockError
 from .tool_calling import Format, ParsedCall, ToolDispatcher, ToolResult, parse_tool_call, tool_definitions
 
@@ -57,11 +58,18 @@ def _check_url(url: str, *, sends_key: bool) -> str:
     return url.rstrip("/")
 
 
+def _merge_headers(headers: dict[str, str]) -> dict[str, str]:
+    """Defaults first, caller's headers win (matched case-insensitively)."""
+    merged = {"content-type": "application/json", "accept": "application/json", "user-agent": USER_AGENT}
+    merged.update({k.lower(): v for k, v in headers.items()})
+    return merged
+
+
 def urllib_transport(url: str, headers: dict[str, str], payload: dict[str, Any], timeout: float) -> dict[str, Any]:
     """POST JSON and return the decoded JSON body. Raises :class:`ProviderError`."""
     body = json.dumps(payload).encode()
     req = urllib.request.Request(  # noqa: S310 - scheme checked by _check_url
-        url, data=body, method="POST", headers={"content-type": "application/json", **headers}
+        url, data=body, method="POST", headers=_merge_headers(headers)
     )
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310

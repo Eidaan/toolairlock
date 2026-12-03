@@ -14,6 +14,7 @@ import urllib.request
 from collections.abc import Callable
 from typing import Any, Optional, Protocol
 
+from ._version import USER_AGENT
 from .types import ApprovalDecision, ApprovalRequest
 
 log = logging.getLogger(__name__)
@@ -101,7 +102,7 @@ class WebhookApprover:
             raise ValueError("webhook url must be https (or http://localhost for development)")
         self.url = url
         self.name = name
-        self.headers = {"Content-Type": "application/json", **(headers or {})}
+        self.headers = {"Content-Type": "application/json", "User-Agent": USER_AGENT, **(headers or {})}
         self.timeout = timeout
         self.transport = transport or self._post
 

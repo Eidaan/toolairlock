@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "toolairlock"
-version = "0.1.0"
+dynamic = ["version"]
 description = "Preview, approve, dedupe, cap and audit every side effect an AI agent takes."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -38,6 +38,9 @@ toolairlock = "toolairlock.__main__:main"
 [project.urls]
 Homepage = "https://github.com/eidaan/toolairlock"
 Issues = "https://github.com/eidaan/toolairlock/issues"
+
+[tool.hatch.version]
+path = "src/toolairlock/_version.py"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/toolairlock"]

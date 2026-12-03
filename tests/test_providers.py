@@ -10,6 +10,8 @@ from typing import Any
 
 import pytest
 
+from toolairlock import __version__
+from toolairlock._version import USER_AGENT
 from toolairlock.adapters import (
     AgentLoop,
     AnthropicChat,
@@ -312,7 +314,14 @@ class _Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(b"<html>")
             return
-        out = json.dumps({"echo": body, "auth": self.headers.get("authorization")}).encode()
+        out = json.dumps(
+            {
+                "echo": body,
+                "auth": self.headers.get("authorization"),
+                "ua": self.headers.get("user-agent"),
+                "accept": self.headers.get("accept"),
+            }
+        ).encode()
         self.send_response(200)
         self.send_header("content-type", "application/json")
         self.end_headers()
@@ -334,7 +343,19 @@ def server() -> Iterator[str]:
 
 def test_urllib_transport_round_trip(server):
     out = P.urllib_transport(server + "/ok", {"authorization": "Bearer x"}, {"a": 1}, 5)
-    assert out == {"echo": {"a": 1}, "auth": "Bearer x"}
+    assert out == {"echo": {"a": 1}, "auth": "Bearer x", "ua": USER_AGENT, "accept": "application/json"}
+
+
+def test_user_agent_is_never_python_urllib(server):
+    """Groq's Cloudflare front answers Python-urllib with HTTP 403 'error code: 1010'."""
+    assert USER_AGENT.startswith(f"toolairlock/{__version__}")
+    out = P.urllib_transport(server + "/ok", {}, {}, 5)
+    assert "urllib" not in out["ua"].lower()
+
+
+def test_caller_can_override_user_agent(server):
+    out = P.urllib_transport(server + "/ok", {"User-Agent": "my-app/2.0"}, {}, 5)
+    assert out["ua"] == "my-app/2.0"
 
 
 def test_urllib_transport_errors(server):
@@ -345,3 +366,9 @@ def test_urllib_transport_errors(server):
         P.urllib_transport(server + "/html", {}, {}, 5)
     with pytest.raises(ProviderError, match="failed"):
         P.urllib_transport("http://127.0.0.1:1/none", {}, {}, 2)
+
+
+def test_installed_version_matches_package():
+    from importlib.metadata import version
+
+    assert version("toolairlock") == __version__

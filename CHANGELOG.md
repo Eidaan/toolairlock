@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.1 (unreleased)
+
+- Send a `toolairlock/<version>` User-Agent on every HTTP request (model clients and the webhook approver). Groq's Cloudflare front rejected Python's default `Python-urllib` agent with HTTP 403 "error code: 1010".
+- Model clients also send `accept: application/json`; caller headers still override the defaults.
+- Version now lives in one place (`toolairlock/_version.py`).
+
 ## 0.1.0 (unreleased)
 
 First public version.

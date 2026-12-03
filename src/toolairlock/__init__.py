@@ -1,5 +1,6 @@
 """toolairlock: preview, approve, dedupe, cap and audit every side effect an AI agent takes."""
 
+from ._version import __version__
 from .approvals import AutoApprove, CallbackApprover, CLIApprover, DenyAll, WebhookApprover
 from .audit import JSONLAuditLog, MemoryAuditLog, verify_chain
 from .budget import Limit
@@ -27,8 +28,6 @@ from .policy import Policy
 from .redact import Redactor
 from .store import MemoryStore, SQLiteStore
 from .types import ApprovalDecision, ApprovalMode, ApprovalRequest, CallResult, Effect, Mode, Preview, ToolSpec
-
-__version__ = "0.1.0"
 
 __all__ = [
     "Airlock",
