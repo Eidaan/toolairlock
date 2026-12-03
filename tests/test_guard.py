@@ -28,8 +28,16 @@ def test_preview_runs_nothing_and_commit_runs_once(airlock, world, audit):
 
 
 def test_default_summary_when_tool_has_no_preview_fn(airlock):
-    p = airlock.preview("send_email", {"to": "x@example.com", "subject": "hi"})
-    assert p.summary == {"would_call": "send_email", "with": {"to": "[EMAIL]", "subject": "hi", "body": ""}}
+    p = airlock.preview(
+        "send_email", {"to": "x@example.com", "subject": "hi", "body": "key sk-live-abcdefghijklmnop12"}
+    )
+    # reviewers must see the recipient; secrets stay hidden
+    assert p.summary == {
+        "would_call": "send_email",
+        "with": {"to": "x@example.com", "subject": "hi", "body": "key [API_KEY]"},
+    }
+    rec = airlock.audit.events("preview")[-1]
+    assert rec["args"]["to"] == "[EMAIL]" and "sk-live" not in str(rec)
     assert p.to_dict()["tool"] == "send_email"
 
 

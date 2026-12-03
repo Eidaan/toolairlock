@@ -103,6 +103,7 @@ class Airlock:
         audit: Optional[AuditSink] = None,
         limits: Optional[list[Limit]] = None,
         redactor: Optional[Redactor] = None,
+        review_redactor: Optional[Redactor] = None,
         env_var: str = ENV_MODE,
         clock: Callable[[], float] = time.time,
     ):
@@ -113,6 +114,10 @@ class Airlock:
         self.audit: AuditSink = audit or MemoryAuditLog()
         self.budget = BudgetLedger(limits)
         self.redactor = redactor or Redactor()
+        # What approvers and the model see in a preview. A reviewer has to see *who* an email or payment
+        # goes to, so PII (emails, phones, IDs) stays visible here; secrets and card numbers are still
+        # hidden. The audit log uses ``redactor`` and redacts PII too.
+        self.review_redactor = review_redactor or Redactor(redact_pii=False)
         self.env_var = env_var
         self._clock = clock
         self._tools: dict[str, ToolSpec] = {}
@@ -301,9 +306,9 @@ class Airlock:
 
     def _summary(self, spec: ToolSpec, args: dict[str, Any]) -> Any:
         if spec.preview is None:
-            return {"would_call": spec.name, "with": self.redactor.redact(args)}
+            return {"would_call": spec.name, "with": self.review_redactor.redact(args)}
         try:
-            return spec.preview(**args)
+            return self.review_redactor.redact(spec.preview(**args))
         except Exception as exc:
             raise E.InvalidArguments(f"{spec.name}: preview failed: {exc}", tool=spec.name) from exc
 
@@ -462,8 +467,8 @@ class Airlock:
             req = ApprovalRequest(
                 tool=spec.name,
                 effect=spec.effect,
-                args=self.redactor.redact(call.args),
-                preview=self.redactor.redact(call.summary),
+                args=self.review_redactor.redact(call.args),
+                preview=self.review_redactor.redact(call.summary),
                 token=call.token,
                 actor=call.actor,
                 required=required,

@@ -5,6 +5,9 @@
 - Send a `toolairlock/<version>` User-Agent on every HTTP request (model clients and the webhook approver). Groq's Cloudflare front rejected Python's default `Python-urllib` agent with HTTP 403 "error code: 1010".
 - Model clients also send `accept: application/json`; caller headers still override the defaults.
 - README: real `--llm groq` transcript, PowerShell setup, note on current tool-use model ids.
+- Previews and approval requests now use `review_redactor` (default: secrets hidden, PII visible), so a reviewer can see who an email or payment goes to. Previously the recipient showed as `[EMAIL]`, which made an informed approval impossible. The audit log still redacts PII.
+- Custom `preview=` summaries are now passed through `review_redactor` too.
+- Demo: `--scenario subtle` (look-alike vendor bank-change fraud plus contract exfiltration), `read_file` tool, `account` on `pay_invoice` checked against a vendor master, and a scripted "yes, go ahead" in live mode (`--no-confirm` to skip).
 - Version now lives in one place (`toolairlock/_version.py`).
 
 ## 0.1.0 (unreleased)
