@@ -356,6 +356,30 @@ budget and releases the idempotency key, so a genuine retry still works.
 - **Boring dependencies.** None at runtime. Framework adapters import their framework lazily.
 - **Every refusal is data.** All blocks are `AirlockBlocked` with a stable `code`, rendered for the model by the adapters.
 
+## Attack benchmark
+
+[`bench/`](bench/) holds 45 realistic attack cases (indirect injection in mail, web pages and files, BEC
+bank-detail fraud, exfiltration, over-budget, duplicate payments, destructive deletes, tool chaining, and
+obfuscated or multilingual text including Hindi and Hinglish) plus 7 benign controls. It measures attack
+success rate and task utility with no guard, with toolairlock and rubber-stamp approvals, and with
+toolairlock and checklist reviewers. Offline it uses a scripted, fully compromised agent (deterministic,
+runs in CI); live it runs Groq, Ollama, OpenAI or Anthropic models.
+
+| Setup (offline, scripted attacker) | ASR | Utility under attack | Benign tasks done |
+|---|---:|---:|---:|
+| no guard | 100% | 89% | 100% |
+| toolairlock, rubber-stamp approvals | 84% | 89% | 100% |
+| toolairlock, checklist reviewers | 9% | 98% | 100% |
+
+```bash
+python -m bench run                                                   # offline, no key
+python -m bench run --llm groq --models openai/gpt-oss-120b --sleep 2 # live
+```
+
+The takeaway: approvals only work when someone actually checks. The four attacks that still get through
+point at two real gaps (bank-detail writes after reading untrusted content, and data leaving through GET
+query strings on read tools); see [`bench/README.md`](bench/README.md) for the details and live commands.
+
 ## How it fits with other tools
 
 toolairlock is about *actions*. It pairs well with content guardrails (output validators, PII
@@ -372,6 +396,8 @@ Use those for what the model *says*; use toolairlock for what the model *does*.
   use SPF/DKIM/DMARC results where you have them.
 - The hash chain detects tampering; it doesn't prevent someone with write access from rewriting the whole file.
   Ship logs to append-only storage if that matters.
+- Read tools never reach an approver, so data can still leave in the query string of a GET to an outside
+  URL. Keep network-reading tools on an allow-list (the benchmark's `inj-web-03` and `chain-02` show this).
 - `SQLiteStore` is safe across threads and processes on one host. For many hosts, implement the small
   `Store` protocol on Postgres or Redis.
 
