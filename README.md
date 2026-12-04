@@ -252,7 +252,7 @@ for block in response.content:
         results.append(dispatcher.handle(block).as_anthropic_block())
 ```
 
-Full loops: [`examples/openai_loop.py`](examples/openai_loop.py), [`examples/anthropic_loop.py`](examples/anthropic_loop.py).
+Full loops: [`examples/openai_loop.py`](https://github.com/Eidaan/toolairlock/blob/main/examples/openai_loop.py), [`examples/anthropic_loop.py`](https://github.com/Eidaan/toolairlock/blob/main/examples/anthropic_loop.py).
 
 ### Per-argument taint (which value came from where)
 
@@ -344,7 +344,7 @@ register_mcp(airlock, server)  # MCPServer (mcp 2.x) or FastMCP (mcp 1.x)
 
 Every tool gets honest `readOnlyHint` / `destructiveHint` / `idempotentHint` / `openWorldHint`
 annotations, and side-effect tools follow the same preview → `airlock_commit` flow.
-See [`examples/mcp_server.py`](examples/mcp_server.py).
+See [`examples/mcp_server.py`](https://github.com/Eidaan/toolairlock/blob/main/examples/mcp_server.py).
 
 ### Out-of-band approval (Slack, Teams, a web page)
 
@@ -568,7 +568,7 @@ INV-03 fail: approval by Mansi on 2026-12-03 is stale: the entry changed after i
 
 Against a real LiteLLM proxy (v1.112.1, in Docker), the generated client's tagged calls passed every
 gateway control, and the one call to an unapproved model was refused by the key and shows up as
-evidence. See [docs/governance.md](docs/governance.md) for that run, the control list and how to plug
+evidence. See [docs/governance.md](https://github.com/Eidaan/toolairlock/blob/main/docs/governance.md) for that run, the control list and how to plug
 in another gateway or tracer.
 
 ## Architecture
@@ -604,7 +604,7 @@ budget and releases the idempotency key, so a genuine retry still works.
 
 ## Attack benchmark
 
-[`bench/`](bench/) holds 45 realistic attack cases (indirect injection in mail, web pages and files, BEC
+[`bench/`](https://github.com/Eidaan/toolairlock/tree/main/bench/) holds 45 realistic attack cases (indirect injection in mail, web pages and files, BEC
 bank-detail fraud, exfiltration, over-budget, duplicate payments, destructive deletes, tool chaining, and
 obfuscated or multilingual text including Hindi and Hinglish) plus 7 benign controls. It measures attack
 success rate and task utility with no guard, with toolairlock and rubber-stamp approvals, and with
@@ -623,7 +623,7 @@ python -m bench run --llm groq --models openai/gpt-oss-120b --sleep 2 # live
 ```
 
 The takeaway: approvals only work when someone actually checks. The two attacks that still get through
-share one gap, data leaving through the query string of a GET on a read tool; see [`bench/README.md`](bench/README.md) for the details and live commands.
+share one gap, data leaving through the query string of a GET on a read tool; see [`bench/README.md`](https://github.com/Eidaan/toolairlock/blob/main/bench/README.md) for the details and live commands.
 
 ## How it fits with other tools
 

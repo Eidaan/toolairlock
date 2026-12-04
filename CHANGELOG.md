@@ -1,6 +1,8 @@
 # Changelog
 
-## 0.3.0 (unreleased)
+## 0.3.0 (2026-12-04)
+
+First release on PyPI: `pip install toolairlock`.
 
 Governance as code for whole AI systems: `toolairlock govern` (extra `toolairlock[govern]`, adds PyYAML; the core stays dependency-free).
 
