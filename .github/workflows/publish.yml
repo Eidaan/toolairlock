@@ -1,11 +1,17 @@
 name: Publish to PyPI
 
-# Runs when a version tag (v0.3.0, ...) is pushed.
-# Uses PyPI trusted publishing (OIDC): no API token is stored anywhere.
+# Runs when a version tag (v0.3.0 or V0.3.0) is pushed, or by hand for an existing tag
+# (Actions > Publish to PyPI > Run workflow). Uses PyPI trusted publishing (OIDC):
+# no API token is stored anywhere.
 
 on:
   push:
-    tags: ["v*"]
+    tags: ["v*", "V*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing release tag to build and publish, e.g. v0.3.0"
+        required: true
 
 permissions:
   contents: read
@@ -15,13 +21,17 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
       - name: Check the tag matches the package version
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           version=$(python -c "import re,pathlib; print(re.search(r'__version__ = \"([^\"]+)\"', pathlib.Path('src/toolairlock/_version.py').read_text()).group(1))")
-          tag="${GITHUB_REF_NAME#v}"
+          tag="${TAG#[vV]}"
           echo "package $version, tag $tag"
           test "$version" = "$tag"
       - run: python -m pip install --upgrade build twine
